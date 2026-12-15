@@ -160,6 +160,14 @@ fn rail(app: &mut App, ui: &mut Ui) {
         if active {
             painter.rect_filled(rect, 7.0_f32, Color32::from_rgb(0x12, 0x16, 0x1B));
             painter.rect_stroke(rect, 7.0_f32, Stroke::new(1.0_f32, HAIR_BRIGHT));
+            // accent marker on the rail's outer edge
+            let bar = egui::Rect::from_min_size(
+                egui::pos2(rect.left() - 12.0, rect.center().y - 8.0),
+                Vec2::new(2.0, 16.0),
+            );
+            painter.rect_filled(bar, 1.0_f32, ACCENT);
+        } else if response.hovered() {
+            painter.rect_filled(rect, 7.0_f32, Color32::from_rgb(0x0D, 0x10, 0x14));
         }
         painter.text(
             rect.center(),
@@ -269,11 +277,16 @@ fn hero(app: &mut App, ui: &mut Ui) {
 
     ui.vertical(|ui| {
         ui.add_space(14.0);
-        ui.label(
-            RichText::new(state.word())
-                .font(theme::font(38.0))
-                .color(TEXT),
-        );
+        ui.horizontal(|ui| {
+            let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 4.5, state_color(&state));
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(state.word())
+                    .font(theme::font(38.0))
+                    .color(TEXT),
+            );
+        });
 
         let caption = match &state {
             ShareState::Stopped => "Not sharing. Pick an interface, then start.",
@@ -353,6 +366,15 @@ fn telemetry(app: &App, ui: &mut Ui, label: &str, value: String) {
     ui.add_space(6.0);
 }
 
+fn state_color(state: &ShareState) -> Color32 {
+    match state {
+        ShareState::Stopped => MUTED,
+        ShareState::Starting | ShareState::Stopping => WARN,
+        ShareState::Running { .. } => OK,
+        ShareState::Error(_) => BAD,
+    }
+}
+
 fn dial(ui: &mut Ui, rect: egui::Rect, state: &ShareState) {
     let painter = ui.painter();
     let c = rect.center();
@@ -393,12 +415,7 @@ fn dial(ui: &mut Ui, rect: egui::Rect, state: &ShareState) {
         );
     }
 
-    let tint = match state {
-        ShareState::Stopped => HAIR_BRIGHT,
-        ShareState::Starting | ShareState::Stopping => WARN,
-        ShareState::Running { .. } => OK,
-        ShareState::Error(_) => BAD,
-    };
+    let tint = state_color(state);
 
     match state {
         ShareState::Running { .. } | ShareState::Error(_) => {
@@ -434,11 +451,15 @@ fn dial(ui: &mut Ui, rect: egui::Rect, state: &ShareState) {
     painter.circle_filled(c + Vec2::new(0.0, -8.0), 5.0, tint);
 
     painter.text(
-        c + Vec2::new(0.0, 54.0),
+        c + Vec2::new(0.0, 58.0),
         Align2::CENTER_CENTER,
         state.sub().to_uppercase(),
-        theme::mono(9.0),
-        tint,
+        theme::mono(10.0),
+        if matches!(state, ShareState::Stopped) {
+            MUTED
+        } else {
+            tint
+        },
     );
 }
 
