@@ -38,6 +38,10 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                 .show(ui, |ui| main_area(app, ui));
         });
 
+    if app.update_dialog {
+        update_window(app, ctx);
+    }
+
     if app.devices_open {
         let mut open = app.devices_open;
         egui::Window::new(RichText::new("Devices").color(TEXT).font(theme::font(18.0)))
@@ -540,6 +544,17 @@ fn log_strip(app: &mut App, ui: &mut Ui) {
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(PAD);
+            if let Some(release) = app.update.clone() {
+                let chip = egui::Button::new(
+                    RichText::new(format!("UPDATE {}", release.version))
+                        .font(theme::mono(9.0))
+                        .color(BG),
+                )
+                .fill(ACCENT);
+                if ui.add(chip).clicked() {
+                    app.update_dialog = true;
+                }
+            }
             if ui.button(RichText::new("Devices").font(theme::font(10.0))).clicked() {
                 app.devices_open = true;
             }
@@ -662,4 +677,77 @@ fn devices(app: &mut App, ui: &mut Ui) {
             app.allow(&mac);
         }
     }
+}
+
+fn update_window(app: &mut App, ctx: &egui::Context) {
+    let Some(release) = app.update.clone() else {
+        app.update_dialog = false;
+        return;
+    };
+
+    let mut open = app.update_dialog;
+    egui::Window::new(
+        RichText::new(format!("Aelivrya {}", release.version))
+            .color(TEXT)
+            .font(theme::font(18.0)),
+    )
+    .open(&mut open)
+    .resizable(true)
+    .default_size([520.0, 380.0])
+    .frame(egui::Frame::none().fill(BG).stroke(Stroke::new(1.0_f32, HAIR)).inner_margin(16.0))
+    .show(ctx, |ui| {
+        ui.label(
+            RichText::new(format!("you are running {}", env!("CARGO_PKG_VERSION")))
+                .font(theme::mono(9.0))
+                .color(MUTED),
+        );
+        ui.add_space(10.0);
+
+        egui::ScrollArea::vertical()
+            .max_height(220.0)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(if release.notes.is_empty() {
+                        "No release notes.".to_string()
+                    } else {
+                        release.notes.clone()
+                    })
+                    .font(theme::mono(10.0))
+                    .color(SECOND),
+                );
+            });
+
+        ui.add_space(10.0);
+        if let Some(status) = &app.update_status {
+            ui.label(RichText::new(status).font(theme::mono(9.0)).color(MUTED));
+            ui.add_space(6.0);
+        }
+
+        ui.horizontal(|ui| {
+            let busy = app.update_busy;
+            let button = egui::Button::new(
+                RichText::new("Download and restart")
+                    .font(theme::font(12.0))
+                    .color(BG),
+            )
+            .min_size(Vec2::new(190.0, 34.0))
+            .fill(Color32::from_rgb(0xED, 0xEF, 0xF2));
+
+            if ui.add_enabled(!busy, button).clicked() {
+                app.begin_update();
+            }
+            if ui.button(RichText::new("Later").font(theme::font(11.0))).clicked() {
+                app.update_dialog = false;
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("github.com/amirmff/Aelivrya-native")
+                .font(theme::mono(9.0))
+                .color(DIM),
+        );
+    });
+    app.update_dialog = open;
 }

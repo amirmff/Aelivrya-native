@@ -1,5 +1,6 @@
 //! Application state and the frame loop. UI drawing lives in `ui.rs`.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::core::access::{self, Policy};
@@ -7,6 +8,7 @@ use crate::core::config::Config;
 use crate::core::logging::Log;
 use crate::core::net::{self, Adapter, Client};
 use crate::core::sharing::{ShareState, Sharing};
+use crate::core::update::{self, Release};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -38,6 +40,13 @@ impl Mode {
     }
 }
 
+#[derive(Default)]
+pub struct UpdateProgress {
+    pub text: String,
+    pub finished: bool,
+    pub failed: bool,
+}
+
 pub struct App {
     pub cfg: Config,
     pub mode: Mode,
@@ -49,6 +58,13 @@ pub struct App {
     pub log_open: bool,
     pub elevated: bool,
     pub alert: Option<String>,
+    pub update: Option<Release>,
+    pub update_status: Option<String>,
+    pub update_dialog: bool,
+    pub update_busy: bool,
+    should_exit: bool,
+    incoming_update: Arc<Mutex<Option<Release>>>,
+    progress: Arc<Mutex<UpdateProgress>>,
     pub limit_text: String,
     pub blocked_ips: Vec<String>,
     enforce_note: bool,
@@ -102,6 +118,13 @@ impl App {
             log_open: false,
             elevated,
             alert: None,
+            update: None,
+            update_status: None,
+            update_dialog: false,
+            update_busy: false,
+            should_exit: false,
+            incoming_update: Arc::new(Mutex::new(None)),
+            progress: Arc::new(Mutex::new(UpdateProgress::default())),
             blocked_ips: Vec::new(),
             enforce_note: false,
             last_adapters: Instant::now(),
@@ -110,6 +133,7 @@ impl App {
         };
         app.sharing = Sharing::new(app.log.clone());
         app.autoselect();
+        app.start_update_check();
         app.sharing.refresh_state_from_system();
         if app.sharing.is_running() {
             app.log.info("A hotspot is already running; adopting it.");
@@ -140,6 +164,84 @@ impl App {
                 .map(|a| a.name.clone())
                 .unwrap_or_default();
         }
+    }
+
+    fn start_update_check(&self) {
+        let slot = Arc::clone(&self.incoming_update);
+        let log = self.log.clone();
+        std::thread::spawn(move || {
+            match update::check_result(env!("CARGO_PKG_VERSION")) {
+                Ok(Some(release)) => {
+                    log.info(format!("Update available: {}", release.version));
+                    if let Ok(mut guard) = slot.lock() {
+                        *guard = Some(release);
+                    }
+                }
+                Ok(None) => log.debug("Up to date."),
+                Err(message) => log.debug(format!("Update check: {message}")),
+            }
+        });
+    }
+
+    /// Download, verify and schedule the swap; the process exits so the helper can replace it.
+    pub fn begin_update(&mut self) {
+        let Some(release) = self.update.clone() else {
+            return;
+        };
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+
+        let progress = Arc::clone(&self.progress);
+        let log = self.log.clone();
+        std::thread::spawn(move || {
+            let mut set = |text: &str, finished: bool, failed: bool| {
+                if let Ok(mut guard) = progress.lock() {
+                    guard.text = text.to_string();
+                    guard.finished = finished;
+                    guard.failed = failed;
+                }
+            };
+
+            set("Downloading...", false, false);
+            let path = match update::download(&release.asset_url) {
+                Ok(path) => path,
+                Err(message) => {
+                    log.error(format!("Update download failed: {message}"));
+                    set(&format!("Download failed: {message}"), true, true);
+                    return;
+                }
+            };
+
+            set("Verifying...", false, false);
+            match update::verify(&path, &release.digest) {
+                Ok(true) => {}
+                Ok(false) => {
+                    log.error("Update failed its digest check - not installed.");
+                    set("Digest mismatch - not installed.", true, true);
+                    return;
+                }
+                Err(message) => {
+                    log.error(format!("Could not verify the update: {message}"));
+                    set(&format!("Could not verify: {message}"), true, true);
+                    return;
+                }
+            }
+
+            let target = std::env::current_exe().unwrap_or_else(|_| path.clone());
+            set("Restarting to install...", false, false);
+            match update::install(&path, &target) {
+                Ok(()) => {
+                    log.info("Update staged; restarting.");
+                    set("Restarting...", true, false);
+                }
+                Err(message) => {
+                    log.error(format!("Could not stage the update: {message}"));
+                    set(&format!("Install failed: {message}"), true, true);
+                }
+            }
+        });
     }
 
     pub fn policy(&self) -> Policy {
@@ -242,6 +344,29 @@ impl App {
         if self.sharing.is_running() && self.last_enforce.elapsed() > Duration::from_secs(3) {
             self.last_enforce = Instant::now();
             self.enforce();
+        }
+
+        if let Ok(mut slot) = self.incoming_update.lock() {
+            if let Some(release) = slot.take() {
+                self.update = Some(release);
+            }
+        }
+
+        if let Ok(guard) = self.progress.lock() {
+            if !guard.text.is_empty() {
+                self.update_status = Some(guard.text.clone());
+            }
+            if guard.finished {
+                if guard.failed {
+                    self.update_busy = false;
+                } else {
+                    self.should_exit = true;
+                }
+            }
+        }
+
+        if self.should_exit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         if !self.sharing.is_busy() {

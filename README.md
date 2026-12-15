@@ -93,8 +93,7 @@ Requires the MSVC C++ build tools (the linker) and Rust 1.75+.
    directly. Hard per-client blocking of *forwarded* traffic still needs a WFP filter.
 3. **Packaging** — release profile, UAC manifest, embedded icon and version resource, signed-size
    single exe.
-4. **Updates** — GitHub release check with digest verification and self-replace (without the
-   onefile environment bug the Python build hit).
+4. ~~**Updates**~~ — done: check, digest verification and self-replace, no PowerShell involved.
 5. **Parity pass** — config migration from the Python build, log files on disk, proxy mode relay.
 
 ## Licence

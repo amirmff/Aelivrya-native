@@ -5,7 +5,9 @@ pub mod config;
 pub mod ics;
 pub mod logging;
 pub mod net;
+pub mod sha256;
 pub mod sharing;
+pub mod update;
 pub mod tethering;
 
 use std::path::PathBuf;

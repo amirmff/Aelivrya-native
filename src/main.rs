@@ -15,6 +15,21 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    if std::env::args().any(|arg| arg == "--check-update") {
+        check_update();
+        return Ok(());
+    }
+
+    if std::env::args().any(|arg| arg == "--download-update") {
+        download_update();
+        return Ok(());
+    }
+
+    if std::env::args().any(|arg| arg == "--install-test") {
+        install_test();
+        return Ok(());
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Aelivrya")
@@ -81,5 +96,69 @@ fn probe() {
     );
     for client in neighbours.iter().take(8) {
         println!("   {}  {}", client.ip, client.mac);
+    }
+}
+
+/// `--check-update`: ask GitHub for the latest release and print what was parsed.
+fn check_update() {
+    use std::time::Instant;
+
+    let started = Instant::now();
+    // Pretend to be an older build so a real release shows up in the output.
+    match crate::core::update::check_result("0.0.0") {
+        Ok(Some(release)) => {
+            println!("release: {}", release.version);
+            println!("tag:     {}", release.tag);
+            println!("asset:   {}", release.asset_url);
+            println!("size:    {} bytes", release.size);
+            println!("digest:  {}", release.digest);
+            println!("page:    {}", release.page);
+            println!("notes:   {} chars", release.notes.len());
+        }
+        Ok(None) => println!("no newer release"),
+        Err(message) => println!("update check failed: {message}"),
+    }
+    println!("elapsed: {} ms", started.elapsed().as_millis());
+}
+
+/// `--download-update`: fetch the release asset and verify its published digest.
+fn download_update() {
+    use std::time::Instant;
+
+    let Some(release) = crate::core::update::check("0.0.0") else {
+        println!("no release to download");
+        return;
+    };
+
+    let started = Instant::now();
+    match crate::core::update::download(&release.asset_url) {
+        Ok(path) => {
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            println!("downloaded: {} ({} bytes)", path.display(), size);
+            println!("expected:   {} bytes", release.size);
+            match crate::core::update::verify(&path, &release.digest) {
+                Ok(true) => println!("digest:     OK ({})", release.digest),
+                Ok(false) => println!("digest:     MISMATCH"),
+                Err(message) => println!("digest:     error {message}"),
+            }
+            println!("elapsed:    {} ms", started.elapsed().as_millis());
+        }
+        Err(message) => println!("download failed: {message}"),
+    }
+}
+
+/// `--install-test`: exercise the swap helper against a sandbox file instead of this exe.
+fn install_test() {
+    let dir = std::env::temp_dir().join("aelivrya-install-test");
+    let _ = std::fs::create_dir_all(&dir);
+    let new_exe = dir.join("new.bin");
+    let target = dir.join("target.bin");
+    std::fs::write(&new_exe, b"NEW-BUILD").unwrap();
+    std::fs::write(&target, b"OLD-BUILD").unwrap();
+
+    println!("before: {}", String::from_utf8_lossy(&std::fs::read(&target).unwrap()));
+    match crate::core::update::install(&new_exe, &target) {
+        Ok(()) => println!("helper spawned; this process now exits so it can swap"),
+        Err(message) => println!("install failed: {message}"),
     }
 }
