@@ -10,6 +10,7 @@ pub mod sha256;
 pub mod sharing;
 pub mod update;
 pub mod tethering;
+pub mod traffic;
 
 use std::path::PathBuf;
 

@@ -8,6 +8,7 @@ use crate::core::config::{Config, SourceMode};
 use crate::core::logging::Log;
 use crate::core::net::{self, Adapter, Client};
 use crate::core::relay::Relay;
+use crate::core::traffic::Meter;
 use crate::core::sharing::{ShareState, Sharing};
 use crate::core::update::{self, Release};
 
@@ -31,6 +32,9 @@ pub struct App {
     pub alert: Option<String>,
     pub limit_text: String,
     pub blocked_ips: Vec<String>,
+    pub kicked: Vec<String>,
+    pub meter: Meter,
+    pub traffic_open: bool,
     pub relay: Option<Relay>,
     pub update: Option<Release>,
     pub update_status: Option<String>,
@@ -90,6 +94,9 @@ impl App {
             elevated,
             alert: None,
             blocked_ips: Vec::new(),
+            kicked: Vec::new(),
+            meter: Meter::new(),
+            traffic_open: false,
             relay: None,
             update: None,
             update_status: None,
@@ -257,6 +264,27 @@ impl App {
             self.clients.clear();
         }
 
+        // Traffic: totals/rates for the hotspot interface (Windows exposes no per-client counters).
+        if self.sharing.is_running() {
+            let guid = net::hotspot_adapter()
+                .map(|adapter| adapter.guid)
+                .unwrap_or_default();
+            self.meter.sample(&guid);
+            ctx.request_repaint_after(Duration::from_millis(500));
+        } else if self.meter.traffic().sampled {
+            self.meter.reset();
+        }
+
+        // Forget kicks for devices that have left, so the list cannot grow forever.
+        if self.sharing.is_running() && !self.kicked.is_empty() {
+            let present: Vec<String> = self
+                .clients
+                .iter()
+                .map(|client| access::normalise_mac(&client.mac))
+                .collect();
+            self.kicked.retain(|mac| present.contains(mac));
+        }
+
         if self.sharing.is_running() && self.last_enforce.elapsed() > Duration::from_secs(3) {
             self.last_enforce = Instant::now();
             self.enforce();
@@ -285,10 +313,13 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        if !self.sharing.is_busy() {
-            ctx.request_repaint_after(Duration::from_millis(500));
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(100));
+        // Keep the dial animation smooth while a transition is in flight.
+        match self.state() {
+            ShareState::Starting | ShareState::Stopping => {
+                ctx.request_repaint_after(Duration::from_millis(16))
+            }
+            _ if self.sharing.is_busy() => ctx.request_repaint_after(Duration::from_millis(100)),
+            _ => ctx.request_repaint_after(Duration::from_millis(500)),
         }
     }
 
@@ -379,6 +410,7 @@ impl App {
             whitelist_only: self.cfg.whitelist_only,
             whitelist: access::parse_list(&self.cfg.whitelist_macs),
             banned: access::parse_list(&self.cfg.banned_macs),
+            kicked: self.kicked.clone(),
         }
     }
 
@@ -423,8 +455,19 @@ impl App {
         self.enforce();
     }
 
+    /// Kick: block until the device leaves. Not remembered across sessions.
+    pub fn kick(&mut self, mac: &str) {
+        let mac = access::normalise_mac(mac);
+        if !self.kicked.contains(&mac) {
+            self.kicked.push(mac.clone());
+            self.log.warn(format!("Kicked {mac}"));
+        }
+        self.enforce();
+    }
+
     pub fn allow(&mut self, mac: &str) {
         let mac = access::normalise_mac(mac);
+        self.kicked.retain(|entry| entry != &mac);
         let list: Vec<String> = access::parse_list(&self.cfg.banned_macs)
             .into_iter()
             .filter(|entry| entry != &mac)

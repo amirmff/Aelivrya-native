@@ -163,18 +163,42 @@ pub fn start(
         .unwrap_or_else(|| ssid.to_string());
 
     // The AP interface only receives 192.168.137.1 a moment after the operation reports
-    // success. Do not stall start waiting for it - the app fills this in as it appears.
-    let actual_adapter = net::hotspot_adapter()
-        .map(|adapter| adapter.name)
-        .unwrap_or_default();
+    // success. If the caller picked an adapter, that choice is a promise: verify it, and fail
+    // loudly if Windows tethered somewhere else.
+    let requested = !requested_adapter.is_empty();
+    let mut actual_adapter = String::new();
+    if requested {
+        for _ in 0..50 {
+            if let Some(adapter) = net::hotspot_adapter() {
+                actual_adapter = adapter.name;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if actual_adapter.is_empty() {
+            let _ = stop();
+            return Err(
+                "HotspotAdapterUnverified: the hotspot started but no adapter took 192.168.137.1 \
+                 within 5 s. Suggestions: choose Auto, or toggle Mobile Hotspot once in Windows \
+                 Settings so the Wi-Fi Direct adapter exists."
+                    .into(),
+            );
+        }
+        if !requested_adapter.eq_ignore_ascii_case(&actual_adapter) {
+            let _ = stop();
+            return Err(format!(
+                "HotspotAdapterMismatch: you selected '{requested_adapter}' but Windows tethered on \
+                 '{actual_adapter}'. Suggestions: choose Auto, or pick a Wi-Fi adapter that \
+                 supports Mobile Hotspot (Windows creates and uses its own Wi-Fi Direct adapter)."
+            ));
+        }
+    } else {
+        actual_adapter = net::hotspot_adapter()
+            .map(|adapter| adapter.name)
+            .unwrap_or_default();
+    }
 
-    // Auto (no request) always "matches"; otherwise compare the observed adapter to the request.
-    let matches_request = match hotspot_guid {
-        None => true,
-        Some(guid) if guid.is_empty() => true,
-        _ => !actual_adapter.is_empty()
-            && requested_adapter.eq_ignore_ascii_case(&actual_adapter),
-    };
+    let matches_request = true;
 
     Ok(Started {
         ssid: applied_ssid,

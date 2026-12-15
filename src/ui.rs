@@ -1,5 +1,7 @@
 //! Drawing: custom chrome, rail, dial, source/sink form, telemetry, diagnostics.
 
+use std::collections::VecDeque;
+
 use egui::{
     Align, Align2, Color32, CursorIcon, Layout, Response, RichText, Sense, Shape, Stroke, Ui, Vec2,
     ViewportCommand,
@@ -9,6 +11,7 @@ use crate::app::App;
 use crate::core::access;
 use crate::core::config::SourceMode;
 use crate::core::sharing::ShareState;
+use crate::core::traffic;
 use crate::theme::{self, *};
 
 pub fn draw(app: &mut App, ctx: &egui::Context) {
@@ -47,6 +50,9 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     }
     if app.diagnostics_open {
         diagnostics_window(app, ctx);
+    }
+    if app.traffic_open {
+        traffic_window(app, ctx);
     }
 }
 
@@ -277,7 +283,8 @@ fn state_color(state: &ShareState) -> Color32 {
 fn hero(app: &mut App, ui: &mut Ui) {
     let state = app.state();
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(270.0), Sense::hover());
-    dial(ui, rect, &state);
+    let time = ui.ctx().input(|input| input.time) as f32;
+    dial(ui, rect, &state, time);
     ui.add_space(24.0);
 
     ui.vertical(|ui| {
@@ -340,6 +347,27 @@ fn hero(app: &mut App, ui: &mut Ui) {
                 app.blocked_ips.len()
             ),
         );
+        if app.sharing.is_running() {
+            let t = app.meter.traffic();
+            telemetry(
+                ui,
+                "DOWN",
+                format!(
+                    "{}  \u{00b7}  {}",
+                    traffic::rate(t.rate_in),
+                    traffic::bytes(t.total_in)
+                ),
+            );
+            telemetry(
+                ui,
+                "UP",
+                format!(
+                    "{}  \u{00b7}  {}",
+                    traffic::rate(t.rate_out),
+                    traffic::bytes(t.total_out)
+                ),
+            );
+        }
         if app.source_mode() == SourceMode::Proxy {
             telemetry(ui, "RELAY", app.relay_port().to_string());
         }
@@ -384,7 +412,7 @@ fn telemetry(ui: &mut Ui, label: &str, value: String) {
     ui.add_space(6.0);
 }
 
-fn dial(ui: &mut Ui, rect: egui::Rect, state: &ShareState) {
+fn dial(ui: &mut Ui, rect: egui::Rect, state: &ShareState, time: f32) {
     let painter = ui.painter();
     let c = rect.center();
     let r = 126.0;
@@ -409,6 +437,18 @@ fn dial(ui: &mut Ui, rect: egui::Rect, state: &ShareState) {
     }
     painter.add(egui::Shape::mesh(mesh));
 
+    // Bezel: a dark outer ring plus a soft specular arc along the top, which reads as depth.
+    painter.circle_stroke(c, r + 3.0, Stroke::new(2.0_f32, Color32::from_rgb(0x0E, 0x12, 0x17)));
+    painter.circle_stroke(c, r + 1.0, Stroke::new(1.0_f32, Color32::from_rgb(0x16, 0x1B, 0x22)));
+    let mut specular = Vec::new();
+    for step in 0..=24 {
+        let angle = std::f32::consts::PI * (1.05 + 0.9 * step as f32 / 24.0);
+        specular.push(c + Vec2::new(angle.cos(), angle.sin()) * (r + 1.0));
+    }
+    painter.add(Shape::line(
+        specular,
+        Stroke::new(1.0_f32, Color32::from_rgb(0x2B, 0x33, 0x3E)),
+    ));
     painter.circle_stroke(c, r, Stroke::new(1.0_f32, HAIR));
 
     for i in 0..72 {
@@ -425,16 +465,23 @@ fn dial(ui: &mut Ui, rect: egui::Rect, state: &ShareState) {
 
     let tint = state_color(state);
     match state {
-        ShareState::Running { .. } | ShareState::Error(_) => {
+        ShareState::Running { .. } => {
+            // Gentle breathing ring while live.
+            let pulse = 0.5 + 0.5 * (time * 1.6).sin();
+            painter.circle_stroke(c, r, Stroke::new(1.5_f32 + pulse * 1.5, tint));
+        }
+        ShareState::Error(_) => {
             painter.circle_stroke(c, r, Stroke::new(2.0_f32, tint));
         }
         ShareState::Starting | ShareState::Stopping => {
+            // A sweeping arc so the transitional state is visibly moving.
+            let start = (time * 260.0) % 360.0;
             let mut points = Vec::new();
-            for step in 0..=32 {
-                let angle = (72.0 * step as f32 / 32.0).to_radians();
+            for step in 0..=40 {
+                let angle = (start + 90.0 * step as f32 / 40.0).to_radians();
                 points.push(c + Vec2::new(angle.cos(), angle.sin()) * r);
             }
-            painter.add(Shape::line(points, Stroke::new(2.0_f32, tint)));
+            painter.add(Shape::line(points, Stroke::new(2.5_f32, tint)));
         }
         ShareState::Stopped => {}
     }
@@ -654,6 +701,12 @@ fn log_strip(app: &mut App, ui: &mut Ui) {
                 }
             }
             if ui
+                .button(RichText::new("Traffic").font(theme::font(10.0)))
+                .clicked()
+            {
+                app.traffic_open = true;
+            }
+            if ui
                 .button(RichText::new("Diagnostics").font(theme::font(10.0)))
                 .clicked()
             {
@@ -813,41 +866,60 @@ fn devices_body(app: &mut App, ui: &mut Ui) {
         return;
     }
 
-    let mut action: Option<(String, bool)> = None;
+    let mut action: Option<(String, DeviceAction)> = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for client in &app.clients {
-                let banned = access::parse_list(&app.cfg.banned_macs)
-                    .iter()
-                    .any(|m| m == &access::normalise_mac(&client.mac));
+                let mac = access::normalise_mac(&client.mac);
+                let banned = access::parse_list(&app.cfg.banned_macs).contains(&mac);
+                let kicked = app.kicked.contains(&mac);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("\u{25cf}").font(theme::font(8.0)).color(OK));
+                    ui.label(RichText::new("\u{25cf}").font(theme::font(8.0)).color(if banned || kicked {
+                        BAD
+                    } else {
+                        OK
+                    }));
                     ui.label(
                         RichText::new(format!("{}   {}", client.ip, client.mac))
                             .font(theme::mono(10.0))
                             .color(TEXT),
                     );
+                    if kicked {
+                        ui.label(RichText::new("kicked").font(theme::mono(9.0)).color(WARN));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if banned {
+                        if banned || kicked {
                             if ui.small_button("Allow").clicked() {
-                                action = Some((client.mac.clone(), false));
+                                action = Some((client.mac.clone(), DeviceAction::Allow));
                             }
-                        } else if ui.small_button("Ban").clicked() {
-                            action = Some((client.mac.clone(), true));
+                        } else {
+                            if ui.small_button("Ban").clicked() {
+                                action = Some((client.mac.clone(), DeviceAction::Ban));
+                            }
+                            if ui.small_button("Kick").clicked() {
+                                action = Some((client.mac.clone(), DeviceAction::Kick));
+                            }
                         }
                     });
                 });
             }
         });
 
-    if let Some((mac, ban)) = action {
-        if ban {
-            app.ban(&mac);
-        } else {
-            app.allow(&mac);
+    if let Some((mac, what)) = action {
+        match what {
+            DeviceAction::Kick => app.kick(&mac),
+            DeviceAction::Ban => app.ban(&mac),
+            DeviceAction::Allow => app.allow(&mac),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum DeviceAction {
+    Kick,
+    Ban,
+    Allow,
 }
 
 fn diagnostics_window(app: &mut App, ctx: &egui::Context) {
@@ -991,4 +1063,99 @@ fn update_window(app: &mut App, ctx: &egui::Context) {
         );
     });
     app.update_dialog = open;
+}
+
+fn traffic_window(app: &mut App, ctx: &egui::Context) {
+    let mut open = app.traffic_open;
+    egui::Window::new(RichText::new("Traffic").color(TEXT).font(theme::font(18.0)))
+        .open(&mut open)
+        .resizable(true)
+        .default_size([540.0, 430.0])
+        .frame(
+            egui::Frame::none()
+                .fill(BG)
+                .stroke(Stroke::new(1.0_f32, HAIR))
+                .inner_margin(14.0),
+        )
+        .show(ctx, |ui| {
+            let t = app.meter.traffic().clone();
+            if !t.sampled {
+                ui.label(
+                    RichText::new("Start sharing to measure traffic.")
+                        .font(theme::font(11.0))
+                        .color(MUTED),
+                );
+                return;
+            }
+
+            ui.horizontal(|ui| {
+                traffic_stat(ui, "DOWN", traffic::rate(t.rate_in), traffic::bytes(t.total_in), OK);
+                ui.add_space(28.0);
+                traffic_stat(ui, "UP", traffic::rate(t.rate_out), traffic::bytes(t.total_out), ACCENT);
+            });
+
+            ui.add_space(12.0);
+            sparkline(ui, &t.history_in, OK, "download");
+            ui.add_space(10.0);
+            sparkline(ui, &t.history_out, ACCENT, "upload");
+
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(
+                    "Totals are for the hotspot interface. Windows exposes no per-client byte \
+                     counters, so per-device figures are not available.",
+                )
+                .font(theme::font(9.0))
+                .color(DIM),
+            );
+        });
+    app.traffic_open = open;
+}
+
+fn traffic_stat(ui: &mut Ui, label: &str, rate: String, total: String, color: Color32) {
+    ui.vertical(|ui| {
+        ui.label(RichText::new(label).font(theme::mono(9.0)).color(MUTED));
+        ui.label(RichText::new(rate).font(theme::font(24.0)).color(color));
+        ui.label(RichText::new(total).font(theme::mono(10.0)).color(SECOND));
+    });
+}
+
+fn sparkline(ui: &mut Ui, data: &VecDeque<f32>, color: Color32, caption: &str) {
+    ui.label(RichText::new(caption).font(theme::mono(9.0)).color(DIM));
+    let height = 64.0;
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 6.0_f32, Color32::from_rgb(0x0C, 0x0F, 0x13));
+
+    for step in 1..4 {
+        let y = rect.top() + rect.height() * step as f32 / 4.0;
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            Stroke::new(1.0_f32, HAIR),
+        );
+    }
+
+    if data.len() < 2 {
+        return;
+    }
+
+    let peak = data.iter().cloned().fold(0.0f32, f32::max).max(1.0);
+    let step = rect.width() / (data.len() - 1).max(1) as f32;
+    let mut points = Vec::with_capacity(data.len());
+    for (index, value) in data.iter().enumerate() {
+        let x = rect.left() + index as f32 * step;
+        let y = rect.bottom() - 4.0 - (value / peak) * (rect.height() - 8.0);
+        points.push(egui::pos2(x, y));
+    }
+
+    let mut area = points.clone();
+    area.push(egui::pos2(rect.right(), rect.bottom()));
+    area.push(egui::pos2(rect.left(), rect.bottom()));
+    painter.add(Shape::convex_polygon(
+        area,
+        color.gamma_multiply(0.18),
+        Stroke::NONE,
+    ));
+    painter.add(Shape::line(points, Stroke::new(1.5_f32, color)));
 }

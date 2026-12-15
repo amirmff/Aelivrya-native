@@ -189,6 +189,51 @@ pub struct Client {
     pub mac: String,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct IfStats {
+    pub guid: String,
+    pub name: String,
+    pub in_bytes: u64,
+    pub out_bytes: u64,
+}
+
+/// Per-interface byte counters (`GetIfTable2`). Windows exposes totals per interface only —
+/// there is no per-client counter for hotspot clients.
+pub fn interface_stats() -> Vec<IfStats> {
+    use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    let rc = unsafe { GetIfTable2(&mut table) };
+    if rc.0 != 0 || table.is_null() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    unsafe {
+        let entries = &*table;
+        let rows = std::slice::from_raw_parts(entries.Table.as_ptr(), entries.NumEntries as usize);
+        for row in rows {
+            let name = String::from_utf16_lossy(&row.Alias)
+                .trim_end_matches('\0')
+                .to_string();
+            out.push(IfStats {
+                guid: guid_string(&row.InterfaceGuid),
+                name,
+                in_bytes: row.InOctets,
+                out_bytes: row.OutOctets,
+            });
+        }
+        FreeMibTable(table as *const _);
+    }
+    out
+}
+
+/// Totals for one interface, by canonical GUID.
+pub fn stats_for(guid: &str) -> Option<IfStats> {
+    let wanted = normalise_guid(guid);
+    interface_stats().into_iter().find(|s| s.guid == wanted)
+}
+
 /// A row is a real client only if it is a unicast address that is neither the gateway nor a
 /// broadcast/multicast entry — ARP tables contain all of those, and showing them as "devices"
 /// is wrong.

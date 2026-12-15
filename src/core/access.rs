@@ -57,6 +57,8 @@ pub struct Policy {
     pub whitelist_only: bool,
     pub whitelist: Vec<String>,
     pub banned: Vec<String>,
+    /// Kicked devices: blocked until they leave, but not remembered across sessions.
+    pub kicked: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +82,15 @@ pub fn decide(policy: &Policy, clients: &[Client]) -> Vec<Blocked> {
                 ip: client.ip.clone(),
                 mac,
                 reason: "banned".into(),
+            });
+            continue;
+        }
+
+        if policy.kicked.iter().any(|k| k == &mac) {
+            blocked.push(Blocked {
+                ip: client.ip.clone(),
+                mac,
+                reason: "kicked".into(),
             });
             continue;
         }
@@ -258,6 +269,22 @@ mod tests {
         assert_eq!(blocked.len(), 1);
         assert_eq!(blocked[0].ip, "192.168.137.3");
         assert_eq!(blocked[0].reason, "not allowed");
+    }
+
+    #[test]
+    fn kicked_blocks_without_consuming_a_slot() {
+        let policy = Policy {
+            max_devices: 1,
+            kicked: vec!["AA:BB:CC:DD:EE:FF".into()],
+            ..Default::default()
+        };
+        let clients = [
+            client("192.168.137.2", "AA:BB:CC:DD:EE:FF"),
+            client("192.168.137.3", "11:22:33:44:55:66"),
+        ];
+        let blocked = decide(&policy, &clients);
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].reason, "kicked");
     }
 
     #[test]

@@ -75,11 +75,12 @@ WinRT only exposes a `NetworkAdapter` through a `ConnectionProfile`, so:
 
 1. If the user picked a hotspot adapter **and** a profile exists on it → use
    `CreateFromConnectionProfileWithTargetAdapter(profile, target)`.
-2. If the user picked one but no profile exists → start with `CreateFromConnectionProfile` and
-   **verify by observation**: after start, the AP interface is the adapter holding
-   `192.168.137.1`. If that is not the requested adapter, the UI says so explicitly instead of
-   pretending the choice took effect.
-3. Auto → same as (2) without a request to check against.
+2. If the user picked one but no profile exists → start with `CreateFromConnectionProfile`, then
+   **verify by observation**: the AP interface is the adapter holding `192.168.137.1`. If that is
+   not the requested adapter, the hotspot is **stopped** and Start fails with
+   `HotspotAdapterMismatch`, the two adapter names and suggestions. A chosen sink is a promise,
+   not a hint.
+3. Auto → start and record whichever adapter receives the gateway address; nothing to compare.
 
 This is a documented limitation of the platform, reported honestly rather than hidden.
 
@@ -157,7 +158,8 @@ struct DevicePolicy {
     limit: u32,              // 0 = unlimited
     whitelist_only: bool,    // only listed MACs may stay
     whitelist: Vec<Mac>,     // normalised AA:BB:CC:DD:EE:FF
-    banned: Vec<Mac>,
+    banned: Vec<Mac>,        // persisted
+    kicked: Vec<Mac>,        // in-memory, cleared when the device leaves
 }
 ```
 
@@ -166,8 +168,9 @@ struct DevicePolicy {
 | Order | Rule | Result |
 |---|---|---|
 | 1 | MAC is banned | block `banned` — a ban always wins |
-| 2 | whitelist mode and MAC not listed | block `not allowed` |
-| 3 | limit reached by already-allowed clients | block `over the limit` |
+| 2 | MAC is kicked | block `kicked` — until the device leaves |
+| 3 | whitelist mode and MAC not listed | block `not allowed` |
+| 4 | limit reached by already-allowed clients | block `over the limit` |
 | — | otherwise | allowed, and consumes a slot |
 
 A blocked client never consumes a slot, so a ban cannot push a legitimate device out.
@@ -176,8 +179,9 @@ A blocked client never consumes a slot, so a ban cannot push a legitimate device
 
 | Action | What it does | Persisted |
 |---|---|---|
-| **Ban** | Adds the MAC to `banned`, re-evaluates, blocks its current IP | yes |
-| **Allow** | Removes the MAC from `banned` | yes |
+| **Kick** | Blocks the device until it leaves; forgotten once it is gone | no |
+| **Ban** | Adds the MAC to `banned`, blocks now and after every rejoin | yes |
+| **Allow** | Clears the MAC from `kicked` and `banned` | yes |
 | **Limit** | Max allowed devices (0 = unlimited) | yes |
 | **Allow only listed MACs** | Whitelist mode | yes |
 | **MAC lists** | Edit `whitelist` / `banned` directly | yes |
@@ -199,6 +203,21 @@ hidden as working.
 The main window shows a **DEVICES** telemetry line (`N connected · M blocked`). The **Devices**
 button in the log strip opens the panel with the per-device list and every action above, plus a
 MAC-lists editor. Device counts are also available in `--diagnose`.
+## 7.5 Traffic
+
+Windows exposes byte counters **per interface** (`GetIfTable2`: `InOctets` / `OutOctets`), not per
+client. The app therefore reports:
+
+| Figure | Source | Honest? |
+|---|---|---|
+| Total downloaded / uploaded | hotspot interface counters | yes |
+| Current rate (B/s) | sampled deltas, 0.25 s minimum window | yes |
+| 90-second sparkline | in-memory history | yes |
+| **Per-device traffic** | not available from the OS | **not shown**, and the UI says why |
+
+Per-client accounting would need a WFP callout or packet capture; inventing numbers is not an
+option.
+
 ## 8. UI contract
 
 ```
