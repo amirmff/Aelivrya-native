@@ -189,6 +189,27 @@ pub struct Client {
     pub mac: String,
 }
 
+/// A row is a real client only if it is a unicast address that is neither the gateway nor a
+/// broadcast/multicast entry — ARP tables contain all of those, and showing them as "devices"
+/// is wrong.
+pub fn is_valid_client(ip: &str, mac: &str, gateway: &str) -> bool {
+    if ip.is_empty() || ip == "0.0.0.0" {
+        return false;
+    }
+    if ip == gateway {
+        return false;
+    }
+    if ip.ends_with(".255") || ip.ends_with(".0") {
+        return false;
+    }
+    if mac == "00:00:00:00:00:00" || mac == "FF:FF:FF:FF:FF:FF" {
+        return false;
+    }
+    // The low bit of the first octet marks multicast/broadcast.
+    let first = u8::from_str_radix(mac.get(0..2).unwrap_or("00"), 16).unwrap_or(0);
+    first & 0x01 == 0
+}
+
 /// Neighbours on the hotspot subnet — Windows has no client-list API above ARP.
 pub fn clients(subnet_prefix: &str) -> Vec<Client> {
     let mut size: u32 = 0;
@@ -230,7 +251,8 @@ pub fn clients(subnet_prefix: &str) -> Vec<Client> {
             .map(|b| format!("{b:02X}"))
             .collect::<Vec<_>>()
             .join(":");
-        if mac == "00:00:00:00:00:00" {
+        let gateway = format!("{subnet_prefix}1");
+        if !is_valid_client(&ip, &mac, &gateway) {
             continue;
         }
         out.push(Client { ip, mac });
@@ -269,5 +291,27 @@ pub fn is_elevated() -> bool {
         .is_ok();
         let _ = windows::Win32::Foundation::CloseHandle(token);
         ok && elevation.TokenIsElevated != 0
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::is_valid_client;
+
+    const GW: &str = "192.168.137.1";
+
+    #[test]
+    fn rejects_gateway_broadcast_and_multicast() {
+        assert!(!is_valid_client("192.168.137.255", "FF:FF:FF:FF:FF:FF", GW));
+        assert!(!is_valid_client("192.168.137.1", "AA:BB:CC:DD:EE:FF", GW));
+        assert!(!is_valid_client("192.168.137.0", "AA:BB:CC:DD:EE:FF", GW));
+        assert!(!is_valid_client("192.168.137.7", "01:00:5E:00:00:FB", GW));
+        assert!(!is_valid_client("224.0.0.22", "01:00:5E:00:00:16", GW));
+        assert!(!is_valid_client("192.168.137.9", "33:33:00:00:00:01", GW));
+    }
+
+    #[test]
+    fn accepts_a_real_client() {
+        assert!(is_valid_client("192.168.137.42", "3C:5A:B4:11:22:33", GW));
+        assert!(is_valid_client("192.168.137.100", "AA:BB:CC:DD:EE:FF", GW));
     }
 }

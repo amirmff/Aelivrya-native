@@ -145,7 +145,61 @@ suggestion; it is never a bare "failed".
 
 ---
 
-## 7. UI contract
+## 7. Devices and access
+
+A hotspot you pay for is not a public one. Devices are first-class in the model, not an afterthought
+bolted to the UI.
+
+### 7.1 Policy
+
+```rust
+struct DevicePolicy {
+    limit: u32,              // 0 = unlimited
+    whitelist_only: bool,    // only listed MACs may stay
+    whitelist: Vec<Mac>,     // normalised AA:BB:CC:DD:EE:FF
+    banned: Vec<Mac>,
+}
+```
+
+`decide(policy, clients)` is pure and unit-tested; it returns the clients to block **and why**:
+
+| Order | Rule | Result |
+|---|---|---|
+| 1 | MAC is banned | block `banned` — a ban always wins |
+| 2 | whitelist mode and MAC not listed | block `not allowed` |
+| 3 | limit reached by already-allowed clients | block `over the limit` |
+| — | otherwise | allowed, and consumes a slot |
+
+A blocked client never consumes a slot, so a ban cannot push a legitimate device out.
+
+### 7.2 Actions
+
+| Action | What it does | Persisted |
+|---|---|---|
+| **Ban** | Adds the MAC to `banned`, re-evaluates, blocks its current IP | yes |
+| **Allow** | Removes the MAC from `banned` | yes |
+| **Limit** | Max allowed devices (0 = unlimited) | yes |
+| **Allow only listed MACs** | Whitelist mode | yes |
+| **MAC lists** | Edit `whitelist` / `banned` directly | yes |
+| **Clear blocks** | Removes every firewall rule the app owns | — |
+
+### 7.3 Enforcement
+
+Windows Firewall has no MAC filter, so a decision is applied to the device's **current IP** as an
+inbound block rule named `Aelivrya Block <ip>`, and re-evaluated every 3 s while sharing. A banned
+MAC that gets a new DHCP lease is therefore blocked again by its new address.
+
+**Known limitation, stated plainly:** Windows Firewall filters the host's own traffic. Packets the
+host *forwards* between hotspot clients and the uplink are not filtered by these rules. A hard
+per-client block needs a WFP filter at the forwarding layer; this is recorded as future work, not
+hidden as working.
+
+### 7.4 Where it lives in the UI
+
+The main window shows a **DEVICES** telemetry line (`N connected · M blocked`). The **Devices**
+button in the log strip opens the panel with the per-device list and every action above, plus a
+MAC-lists editor. Device counts are also available in `--diagnose`.
+## 8. UI contract
 
 ```
 ┌ rail ┬──────────────────────────────────────────────────────────────┐
@@ -167,7 +221,7 @@ suggestion; it is never a bare "failed".
 
 ---
 
-## 8. Debugging
+## 9. Debugging
 
 - **`--diagnose`** prints the full environment: adapters (GUID, kind, up, IPv4), WinRT profiles and
   their adapter IDs, tethering state, ICS capability, relay bind check, elevation.
@@ -176,7 +230,7 @@ suggestion; it is never a bare "failed".
 
 ---
 
-## 9. Module map
+## 10. Module map
 
 ```
 core/
@@ -193,7 +247,7 @@ app.rs          state machine, actions, wiring
 
 ---
 
-## 10. Non-goals
+## 11. Non-goals
 
 - Not a VPN client; it shares one that already runs.
 - No tunnelling of its own, no traffic inspection, no analytics.

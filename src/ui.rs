@@ -331,7 +331,15 @@ fn hero(app: &mut App, ui: &mut Ui) {
             format!("{} (requested {})", info.hotspot_adapter, info.requested_adapter)
         };
         telemetry(ui, "HOTSPOT", hotspot);
-        telemetry(ui, "CLIENTS", app.clients.len().to_string());
+        telemetry(
+            ui,
+            "DEVICES",
+            format!(
+                "{} connected \u{00b7} {} blocked",
+                app.clients.len(),
+                app.blocked_ips.len()
+            ),
+        );
         if app.source_mode() == SourceMode::Proxy {
             telemetry(ui, "RELAY", app.relay_port().to_string());
         }
@@ -751,6 +759,49 @@ fn devices_body(app: &mut App, ui: &mut Ui) {
         .font(theme::mono(9.0))
         .color(MUTED),
     );
+    ui.add_space(4.0);
+
+    egui::CollapsingHeader::new(
+        RichText::new("MAC lists \u{00b7} allowed and banned addresses")
+            .font(theme::mono(9.0))
+            .color(MUTED),
+    )
+    .id_salt("mac-lists")
+    .show(ui, |ui| {
+        field_label(ui, "ALLOWED");
+        let mut allowed = app.cfg.whitelist_macs.clone();
+        if ui
+            .add(
+                egui::TextEdit::multiline(&mut allowed)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .font(theme::mono(10.0))
+                    .hint_text("AA:BB:CC:DD:EE:FF, \u{2026}"),
+            )
+            .changed()
+        {
+            app.cfg.whitelist_macs = allowed;
+            let _ = app.cfg.save();
+            app.enforce();
+        }
+        field_label(ui, "BANNED");
+        let mut banned = app.cfg.banned_macs.clone();
+        if ui
+            .add(
+                egui::TextEdit::multiline(&mut banned)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .font(theme::mono(10.0))
+                    .hint_text("AA:BB:CC:DD:EE:FF, \u{2026}"),
+            )
+            .changed()
+        {
+            app.cfg.banned_macs = banned;
+            let _ = app.cfg.save();
+            app.enforce();
+        }
+    });
+
     ui.add_space(6.0);
 
     if app.clients.is_empty() {
