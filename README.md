@@ -79,6 +79,8 @@ resource; CI checks the first two on every tag and refuses to publish without th
 
 ```powershell
 rustup default stable-x86_64-pc-windows-msvc
+$env:AELIVRYA_NO_MANIFEST = 1   # dev builds skip the UAC manifest
+cargo test                # 9 unit tests
 cargo run                 # debug
 cargo build --release     # target\\release\\Aelivrya.exe (~3.2 MB)
 ```

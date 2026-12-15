@@ -196,7 +196,7 @@ impl App {
         let progress = Arc::clone(&self.progress);
         let log = self.log.clone();
         std::thread::spawn(move || {
-            let mut set = |text: &str, finished: bool, failed: bool| {
+            let set = |text: &str, finished: bool, failed: bool| {
                 if let Ok(mut guard) = progress.lock() {
                     guard.text = text.to_string();
                     guard.finished = finished;

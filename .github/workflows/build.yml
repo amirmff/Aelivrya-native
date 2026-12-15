@@ -18,6 +18,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Tests
+        shell: pwsh
+        env:
+          AELIVRYA_NO_MANIFEST: "1"
+        run: cargo test --locked
+
       - name: Build
         run: cargo build --locked --release
 
