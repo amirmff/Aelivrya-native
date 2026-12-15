@@ -287,7 +287,9 @@ fn hero(app: &mut App, ui: &mut Ui) {
 
         telemetry(app, ui, "INTERFACE", interface_label(app));
         telemetry(app, ui, "CLIENTS", app.clients.len().to_string());
-        telemetry(app, ui, "RELAY PORT", "8888".to_string());
+        if app.mode == Mode::Proxy {
+            telemetry(app, ui, "RELAY PORT", app.relay_port().to_string());
+        }
 
         ui.add_space(20.0);
         let running = matches!(state, ShareState::Running { .. });

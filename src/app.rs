@@ -7,6 +7,7 @@ use crate::core::access::{self, Policy};
 use crate::core::config::Config;
 use crate::core::logging::Log;
 use crate::core::net::{self, Adapter, Client};
+use crate::core::relay::Relay;
 use crate::core::sharing::{ShareState, Sharing};
 use crate::core::update::{self, Release};
 
@@ -58,6 +59,7 @@ pub struct App {
     pub log_open: bool,
     pub elevated: bool,
     pub alert: Option<String>,
+    pub relay: Option<Relay>,
     pub update: Option<Release>,
     pub update_status: Option<String>,
     pub update_dialog: bool,
@@ -90,7 +92,7 @@ impl App {
         if elevated {
             log.info("Running elevated.");
         } else {
-            log.warn("Not elevated - ICS and the hotspot will fail.");
+            log.warn("Not elevated - firewall rules and ICS will be unavailable.");
         }
 
         let ics = crate::core::ics::capabilities();
@@ -118,6 +120,7 @@ impl App {
             log_open: false,
             elevated,
             alert: None,
+            relay: None,
             update: None,
             update_status: None,
             update_dialog: false,
@@ -384,12 +387,48 @@ impl App {
         self.alert = None;
         self.cfg.sharing_mode = self.mode.to_config().into();
         let _ = self.cfg.save();
+
+        if self.mode == Mode::Proxy {
+            match Relay::start(self.cfg.relay_port) {
+                Ok(relay) => {
+                    let port = relay.port();
+                    self.log.info(format!(
+                        "Relay listening on 0.0.0.0:{port} (clients: 192.168.137.1:{port})"
+                    ));
+                    self.relay = Some(relay);
+                    match crate::core::access::allow_relay(port) {
+                        Ok(()) => self.log.debug("Relay firewall rule applied."),
+                        Err(message) => self
+                            .log
+                            .warn(format!("Could not open the relay port: {message}")),
+                    }
+                }
+                Err(message) => {
+                    self.alert = Some(message.clone());
+                    self.log.error(message);
+                    return;
+                }
+            }
+        }
+
         self.sharing.start(&self.cfg);
     }
 
     pub fn stop(&mut self) {
         self.alert = None;
+        if let Some(mut relay) = self.relay.take() {
+            relay.stop();
+            self.log.info("Relay stopped.");
+        }
         self.sharing.stop();
+    }
+
+    /// Port the relay is listening on, or the configured one when it is not running.
+    pub fn relay_port(&self) -> u16 {
+        self.relay
+            .as_ref()
+            .map(|relay| relay.port())
+            .unwrap_or(self.cfg.relay_port)
     }
 
     pub fn save(&mut self) {

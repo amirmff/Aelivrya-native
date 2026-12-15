@@ -11,8 +11,9 @@
 use windows::core::BSTR;
 use windows::Win32::Foundation::VARIANT_TRUE;
 use windows::Win32::NetworkManagement::WindowsFirewall::{
-    INetFwPolicy2, INetFwRule, INetFwRules, NetFwPolicy2, NetFwRule, NET_FW_ACTION_BLOCK,
-    NET_FW_IP_PROTOCOL_ANY, NET_FW_PROFILE2_ALL, NET_FW_RULE_DIR_IN,
+    INetFwPolicy2, INetFwRule, INetFwRules, NetFwPolicy2, NetFwRule, NET_FW_ACTION_ALLOW,
+    NET_FW_ACTION_BLOCK, NET_FW_IP_PROTOCOL_ANY, NET_FW_IP_PROTOCOL_TCP, NET_FW_PROFILE2_ALL,
+    NET_FW_RULE_DIR_IN,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
@@ -21,6 +22,7 @@ use windows::Win32::System::Com::{
 use super::net::Client;
 
 pub const RULE_PREFIX: &str = "Aelivrya Block ";
+pub const RELAY_RULE: &str = "Aelivrya Proxy Relay ";
 
 /// `aa-bb-cc-dd-ee-ff` / `aabbccddeeff` -> `AA:BB:CC:DD:EE:FF`
 pub fn normalise_mac(value: &str) -> String {
@@ -145,6 +147,34 @@ fn add_rule(rules: &INetFwRules, ip: &str) -> Result<(), String> {
         rules.Add(&rule).map_err(|e| e.to_string())?;
         Ok(())
     }
+}
+
+/// Permit hotspot clients to reach the relay port.
+pub fn allow_relay(port: u16) -> Result<(), String> {
+    let (_policy, rules) = firewall()?;
+    let name = BSTR::from(format!("{RELAY_RULE}{port}"));
+    unsafe {
+        let _ = rules.Remove(&name);
+        let rule: INetFwRule =
+            CoCreateInstance(&NetFwRule, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+        rule.SetName(&name).map_err(|e| e.to_string())?;
+        rule.SetDescription(&BSTR::from("Aelivrya proxy relay for hotspot clients"))
+            .map_err(|e| e.to_string())?;
+        rule.SetDirection(NET_FW_RULE_DIR_IN)
+            .map_err(|e| e.to_string())?;
+        rule.SetAction(NET_FW_ACTION_ALLOW).map_err(|e| e.to_string())?;
+        rule.SetProtocol(NET_FW_IP_PROTOCOL_TCP.0)
+            .map_err(|e| e.to_string())?;
+        rule.SetLocalPorts(&BSTR::from(port.to_string()))
+            .map_err(|e| e.to_string())?;
+        rule.SetRemoteAddresses(&BSTR::from("192.168.137.0/24"))
+            .map_err(|e| e.to_string())?;
+        rule.SetProfiles(NET_FW_PROFILE2_ALL.0)
+            .map_err(|e| e.to_string())?;
+        rule.SetEnabled(VARIANT_TRUE).map_err(|e| e.to_string())?;
+        rules.Add(&rule).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Bring the firewall in line with `blocked`, removing rules for addresses that are now allowed.

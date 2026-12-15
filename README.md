@@ -96,7 +96,7 @@ Requires the MSVC C++ build tools (the linker) and Rust 1.75+.
 3. **Packaging** — release profile, UAC manifest, embedded icon and version resource, signed-size
    single exe.
 4. ~~**Updates**~~ — done: check, digest verification and self-replace, no PowerShell involved.
-5. **Parity pass** — config migration from the Python build, log files on disk, proxy mode relay.
+5. **Parity pass** — config migration from the Python build, ICS enable/disable.
 
 ## Licence
 

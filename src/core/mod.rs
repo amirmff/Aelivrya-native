@@ -5,6 +5,7 @@ pub mod config;
 pub mod ics;
 pub mod logging;
 pub mod net;
+pub mod relay;
 pub mod sha256;
 pub mod sharing;
 pub mod update;

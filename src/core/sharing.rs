@@ -116,7 +116,7 @@ impl Sharing {
         self.set(ShareState::Starting);
 
         std::thread::spawn(move || {
-            log.info("Starting the hotspot through WinRT\u{2026}");
+            log.info("Starting the hotspot through WinRT...");
             let next = match tethering::start(&preferred, &ssid, &passphrase) {
                 Ok(actual_ssid) => {
                     log.info(format!("Hotspot is up: {actual_ssid}"));
