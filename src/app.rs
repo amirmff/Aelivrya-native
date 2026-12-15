@@ -90,6 +90,10 @@ impl App {
         };
         app.sharing = Sharing::new(app.log.clone());
         app.autoselect();
+        app.sharing.refresh_state_from_system();
+        if app.sharing.is_running() {
+            app.log.info("A hotspot is already running; adopting it.");
+        }
         app
     }
 

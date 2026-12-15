@@ -8,8 +8,8 @@ rounded corners, fragile DPI) and every crash came from PyInstaller packaging. T
 product with a native renderer: GPU-drawn, antialiased at any DPI, one self-contained exe, instant
 start.
 
-> **Status: early port.** The shell, networking and dial are working; the sharing path is still
-> bridged. See [Roadmap](#roadmap).
+> **Status: working port.** The shell, networking and sharing are all native now; devices,
+> packaging and updates are next. See [Roadmap](#roadmap).
 
 ![Aelivrya Native](docs/screenshot.png)
 
@@ -22,7 +22,8 @@ start.
 | Hotspot client discovery | native, via `GetIpNetTable` |
 | Elevation check | native, via the process token |
 | Config load/save | working (`config.json` beside the exe) |
-| Start / stop sharing | **bridged** to a short PowerShell call (WinRT tethering) |
+| Start / stop sharing | native, via WinRT NetworkOperatorTetheringManager |
+| Hotspot state + client count | native, via the tethering manager |
 | Devices window | lists clients; kick/ban pending |
 | Single-exe packaging | pending (release profile + UAC manifest) |
 
@@ -49,6 +50,20 @@ Deliberate choices:
 - **Drawing over widgets.** The dial, rail, mark and hairlines are painted with egui primitives:
   the glow is a vertex-coloured triangle fan, the arch is a polyline. No textures, no bitmaps, so
   everything is sharp at any scale.
+
+## Measured
+
+Aelivrya-native.exe --probe on a normal desktop:
+
+| Call | Time |
+|---|---|
+| Adapter enumeration (GetAdaptersAddresses) | 3 ms |
+| Hotspot state (WinRT) | 55 ms cold |
+| Tethering client count | 15 ms |
+| Hotspot neighbours (GetIpNetTable) | 0 ms |
+
+The Python build spent seconds on PowerShell for the same information; that is the reason the
+port exists.
 
 ## Build
 

@@ -4,6 +4,7 @@ pub mod config;
 pub mod logging;
 pub mod net;
 pub mod sharing;
+pub mod tethering;
 
 use std::path::PathBuf;
 
