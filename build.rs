@@ -5,6 +5,7 @@ fn main() {
         return;
     }
 
+    println!("cargo:rerun-if-env-changed=AELIVRYA_NO_MANIFEST");
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=assets/app.manifest");
 
