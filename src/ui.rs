@@ -1,4 +1,10 @@
-//! Drawing: custom chrome, rail, dial, source/sink form, telemetry, diagnostics.
+//! Drawing: chrome, rail, dial, source/sink form, telemetry, windows.
+//!
+//! Layout rules, applied everywhere:
+//!   * one pad (30) and one gutter (26) — no ad-hoc numbers per section
+//!   * a control is a caption above a 30 px field, never a label beside it
+//!   * text in a column is wrapped to that column's width, so it cannot bleed into the next
+//!   * values are right-aligned on a fixed baseline; rows share one height
 
 use std::collections::VecDeque;
 
@@ -13,6 +19,14 @@ use crate::core::config::SourceMode;
 use crate::core::sharing::ShareState;
 use crate::core::traffic;
 use crate::theme::{self, *};
+
+const GUTTER: f32 = 26.0;
+const ROW_H: f32 = 29.0;
+const CAPTION_H: f32 = 13.0;
+/// Vertical pitch between form rows: caption + control + breathing room.
+const ROW_GAP: f32 = 26.0;
+/// Every control occupies this height, so captions align across columns.
+const CONTROL_H: f32 = 34.0;
 
 pub fn draw(app: &mut App, ctx: &egui::Context) {
     handle_resize(ctx);
@@ -29,7 +43,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| rail(app, ui));
 
     egui::TopBottomPanel::bottom("logstrip")
-        .exact_height(if app.log_open { 200.0 } else { 40.0 })
+        .exact_height(if app.log_open { 210.0 } else { 44.0 })
         .resizable(false)
         .frame(egui::Frame::none().fill(BG))
         .show(ctx, |ui| log_strip(app, ui));
@@ -59,8 +73,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
 // ------------------------------------------------------------------ chrome
 
 fn window_button(ui: &mut Ui, glyph: &str, hover: Color32) -> Response {
-    let size = Vec2::new(46.0, TITLE_H);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(46.0, TITLE_H), Sense::click());
     let painter = ui.painter();
     if response.hovered() {
         painter.rect_filled(rect, 0.0_f32, hover);
@@ -86,7 +99,7 @@ fn titlebar(app: &mut App, ui: &mut Ui) {
     }
 
     ui.painter().text(
-        rect.left_center() + Vec2::new(16.0, 0.0),
+        rect.left_center() + Vec2::new(PAD, 0.0),
         Align2::LEFT_CENTER,
         "AELIVRYA",
         theme::mono(9.0),
@@ -153,29 +166,31 @@ fn handle_resize(ctx: &egui::Context) {
 // -------------------------------------------------------------------- rail
 
 fn rail(app: &mut App, ui: &mut Ui) {
-    ui.add_space(22.0);
+    ui.add_space(20.0);
     ui.vertical_centered(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::hover());
         paint_mark(ui.painter(), rect);
     });
-    ui.add_space(26.0);
+    ui.add_space(28.0);
 
     for mode in [SourceMode::Vpn, SourceMode::Proxy] {
         let active = app.source_mode() == mode;
         let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(RAIL_W - 24.0, 32.0), Sense::click());
+            ui.allocate_exact_size(Vec2::new(RAIL_W - 22.0, 30.0), Sense::click());
         let painter = ui.painter();
+
         if active {
-            painter.rect_filled(rect, 7.0_f32, Color32::from_rgb(0x12, 0x16, 0x1B));
+            painter.rect_filled(rect, 7.0_f32, Color32::from_rgb(0x12, 0x17, 0x1C));
             painter.rect_stroke(rect, 7.0_f32, Stroke::new(1.0_f32, HAIR_BRIGHT));
             let bar = egui::Rect::from_min_size(
-                egui::pos2(rect.left() - 12.0, rect.center().y - 8.0),
-                Vec2::new(2.0, 16.0),
+                egui::pos2(rect.left() - 11.0, rect.center().y - 7.0),
+                Vec2::new(2.0, 14.0),
             );
             painter.rect_filled(bar, 1.0_f32, ACCENT);
         } else if response.hovered() {
-            painter.rect_filled(rect, 7.0_f32, Color32::from_rgb(0x0D, 0x10, 0x14));
+            painter.rect_filled(rect, 7.0_f32, Color32::from_rgb(0x0D, 0x11, 0x15));
         }
+
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -183,6 +198,7 @@ fn rail(app: &mut App, ui: &mut Ui) {
             theme::mono(10.0),
             if active { ACCENT } else { MUTED },
         );
+
         if response.clicked() {
             app.cfg.source_mode = mode.as_str().to_string();
             let _ = app.cfg.save();
@@ -191,7 +207,11 @@ fn rail(app: &mut App, ui: &mut Ui) {
     }
 
     ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-        ui.add_space(18.0);
+        ui.add_space(16.0);
+        if !app.elevated {
+            ui.label(RichText::new("no admin").font(theme::mono(9.0)).color(BAD));
+            ui.add_space(4.0);
+        }
         ui.label(RichText::new("@amirmff").font(theme::mono(9.0)).color(DIM));
         ui.label(
             RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
@@ -201,35 +221,45 @@ fn rail(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// The mark: a rounded tile with a tunnel arch, drawn (so it stays sharp at any scale).
 fn paint_mark(painter: &egui::Painter, rect: egui::Rect) {
-    painter.rect_filled(rect, 10.0_f32, ACCENT.gamma_multiply(0.9));
+    painter.rect_filled(rect, 11.0_f32, ACCENT.gamma_multiply(0.85));
+    // top highlight for a little depth
+    let top = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.center().y));
+    painter.rect_filled(top, 11.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 12));
+
     let c = rect.center();
-    let span = rect.width() * 0.34;
+    let span = rect.width() * 0.28;
     let mut arch = Vec::new();
-    for step in 0..=24 {
-        let angle = std::f32::consts::PI + std::f32::consts::PI * (step as f32 / 24.0);
-        arch.push(c + Vec2::new(angle.cos() * span, angle.sin() * span));
+    for step in 0..=26 {
+        let angle = std::f32::consts::PI + std::f32::consts::PI * (step as f32 / 26.0);
+        arch.push(c + Vec2::new(angle.cos() * span, angle.sin() * span) - Vec2::new(0.0, span * 0.15));
     }
-    painter.add(Shape::line(arch, Stroke::new(span * 0.22, BG)));
-    painter.line_segment(
-        [c + Vec2::new(-span, 0.0), c + Vec2::new(-span, span * 0.55)],
-        Stroke::new(span * 0.22, BG),
-    );
-    painter.line_segment(
-        [c + Vec2::new(span, 0.0), c + Vec2::new(span, span * 0.55)],
-        Stroke::new(span * 0.22, BG),
-    );
-    painter.circle_filled(c + Vec2::new(0.0, span * 0.05), span * 0.16, BG);
+    painter.add(Shape::line(arch, Stroke::new(span * 0.26, BG)));
+    for side in [-1.0f32, 1.0] {
+        let x = c.x + side * span;
+        painter.line_segment(
+            [
+                egui::pos2(x, c.y - span * 0.15),
+                egui::pos2(x, c.y + span * 0.62),
+            ],
+            Stroke::new(span * 0.26, BG),
+        );
+    }
 }
 
 // -------------------------------------------------------------------- main
 
 fn main_area(app: &mut App, ui: &mut Ui) {
-    ui.add_space(22.0);
+    backdrop(ui);
+    ui.add_space(26.0);
+
+    // header
     ui.horizontal(|ui| {
         ui.add_space(PAD);
         ui.vertical(|ui| {
-            ui.label(RichText::new("Aelivrya").font(theme::font(24.0)).color(TEXT));
+            ui.label(RichText::new("Aelivrya").font(theme::font(22.0)).color(TEXT));
+            ui.add_space(2.0);
             ui.label(
                 RichText::new("VPN Share \u{00b7} your tunnel, everywhere")
                     .font(theme::font(11.0))
@@ -245,30 +275,48 @@ fn main_area(app: &mut App, ui: &mut Ui) {
                 {
                     app.alert = None;
                 }
+                ui.add_space(8.0);
                 ui.label(RichText::new(info).font(theme::font(11.0)).color(BAD));
             }
         });
     });
-    ui.add_space(8.0);
-    hairline(ui);
 
-    ui.add_space(6.0);
+    ui.add_space(18.0);
     ui.horizontal(|ui| {
         ui.add_space(PAD);
         hero(app, ui);
     });
 
-    ui.add_space(10.0);
+    ui.add_space(22.0);
     ui.horizontal(|ui| {
         ui.add_space(PAD);
         form(app, ui);
     });
+    ui.add_space(10.0);
 }
 
-fn hairline(ui: &mut Ui) {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0_f32, HAIR);
+/// A very low-contrast vertical gradient: the surface reads as lit rather than flat.
+fn backdrop(ui: &mut Ui) {
+    let rect = ui.max_rect();
+    let top = Color32::from_rgb(0x0D, 0x10, 0x15);
+    let bottom = BG;
+
+    let mut mesh = egui::Mesh::default();
+    for (pos, color) in [
+        (rect.left_top(), top),
+        (rect.right_top(), top),
+        (rect.left_bottom(), bottom),
+        (rect.right_bottom(), bottom),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: egui::epaint::WHITE_UV,
+            color,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    ui.painter().add(Shape::mesh(mesh));
 }
 
 fn state_color(state: &ShareState) -> Color32 {
@@ -282,97 +330,38 @@ fn state_color(state: &ShareState) -> Color32 {
 
 fn hero(app: &mut App, ui: &mut Ui) {
     let state = app.state();
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(270.0), Sense::hover());
     let time = ui.ctx().input(|input| input.time) as f32;
+
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(268.0), Sense::hover());
     dial(ui, rect, &state, time);
-    ui.add_space(24.0);
+    ui.add_space(34.0);
 
     ui.vertical(|ui| {
-        ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-            ui.painter().circle_filled(dot.center(), 4.5, state_color(&state));
+            let (dot, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 4.0, state_color(&state));
             ui.add_space(10.0);
             ui.label(
                 RichText::new(state.word())
-                    .font(theme::font(38.0))
+                    .font(theme::font(34.0))
                     .color(TEXT),
             );
         });
+        ui.add_space(2.0);
 
         let caption = match &state {
-            ShareState::Stopped => "Not sharing. Pick a source and a hotspot adapter.",
+            ShareState::Stopped => "Pick a source and a hotspot adapter, then start.",
             ShareState::Starting => "Negotiating the hotspot\u{2026}",
-            ShareState::Running { .. } => "Every client on this hotspot is routed through the tunnel.",
+            ShareState::Running { .. } => "Clients on this hotspot are routed through the tunnel.",
             ShareState::Stopping => "Tearing down the hotspot\u{2026}",
             ShareState::Error(message) => message,
         };
         ui.label(RichText::new(caption).font(theme::font(12.0)).color(SECOND));
-        ui.add_space(16.0);
 
-        let info = app.sharing.running_info();
-        let source = match app.source_mode() {
-            SourceMode::Vpn => app
-                .source_adapter()
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| "\u{2014}".into()),
-            SourceMode::Proxy => format!(
-                "{}:{}",
-                if app.cfg.proxy_host.is_empty() {
-                    "127.0.0.1"
-                } else {
-                    &app.cfg.proxy_host
-                },
-                app.cfg.proxy_port
-            ),
-        };
-        telemetry(ui, "SOURCE", source);
+        ui.add_space(20.0);
+        telemetry_block(app, ui);
 
-        let hotspot = if info.hotspot_adapter.is_empty() {
-            app.hotspot_adapter()
-                .map(|a| a.name.clone())
-                .unwrap_or_else(|| "Auto".into())
-        } else if info.matches_request {
-            info.hotspot_adapter.clone()
-        } else {
-            format!("{} (requested {})", info.hotspot_adapter, info.requested_adapter)
-        };
-        telemetry(ui, "HOTSPOT", hotspot);
-        telemetry(
-            ui,
-            "DEVICES",
-            format!(
-                "{} connected \u{00b7} {} blocked",
-                app.clients.len(),
-                app.blocked_ips.len()
-            ),
-        );
-        if app.sharing.is_running() {
-            let t = app.meter.traffic();
-            telemetry(
-                ui,
-                "DOWN",
-                format!(
-                    "{}  \u{00b7}  {}",
-                    traffic::rate(t.rate_in),
-                    traffic::bytes(t.total_in)
-                ),
-            );
-            telemetry(
-                ui,
-                "UP",
-                format!(
-                    "{}  \u{00b7}  {}",
-                    traffic::rate(t.rate_out),
-                    traffic::bytes(t.total_out)
-                ),
-            );
-        }
-        if app.source_mode() == SourceMode::Proxy {
-            telemetry(ui, "RELAY", app.relay_port().to_string());
-        }
-
-        ui.add_space(16.0);
+        ui.add_space(18.0);
         let running = matches!(state, ShareState::Running { .. });
         let busy = app.sharing.is_busy();
         let label = if running { "Stop sharing" } else { "Start sharing" };
@@ -381,9 +370,9 @@ fn hero(app: &mut App, ui: &mut Ui) {
                 .font(theme::font(13.0))
                 .color(if running { BAD } else { BG }),
         )
-        .min_size(Vec2::new(214.0, 42.0))
+        .min_size(Vec2::new(200.0, 40.0))
         .fill(if running {
-            Color32::from_rgb(0x1B, 0x10, 0x13)
+            Color32::from_rgb(0x1C, 0x11, 0x14)
         } else {
             Color32::from_rgb(0xED, 0xEF, 0xF2)
         });
@@ -398,36 +387,117 @@ fn hero(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn telemetry(ui: &mut Ui, label: &str, value: String) {
-    let width = 470.0;
-    ui.horizontal(|ui| {
-        ui.set_width(width);
-        ui.label(RichText::new(label).font(theme::mono(9.0)).color(MUTED));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(value).font(theme::mono(11.0)).color(TEXT));
-        });
-    });
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0_f32, HAIR);
-    ui.add_space(6.0);
+/// Telemetry: fixed-width captions, right-aligned values, one hairline per row.
+fn telemetry_block(app: &mut App, ui: &mut Ui) {
+    let info = app.sharing.running_info();
+    let width = 460.0;
+
+    let source = match app.source_mode() {
+        SourceMode::Vpn => app
+            .source_adapter()
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| "\u{2014}".into()),
+        SourceMode::Proxy => format!(
+            "{}:{}",
+            if app.cfg.proxy_host.is_empty() {
+                "127.0.0.1"
+            } else {
+                &app.cfg.proxy_host
+            },
+            app.cfg.proxy_port
+        ),
+    };
+
+    let hotspot = if info.hotspot_adapter.is_empty() {
+        app.hotspot_adapter()
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| "Auto".into())
+    } else {
+        info.hotspot_adapter.clone()
+    };
+
+    let mut rows: Vec<(&str, String)> = vec![
+        ("SOURCE", source),
+        ("HOTSPOT", hotspot),
+        (
+            "DEVICES",
+            format!(
+                "{} connected \u{00b7} {} blocked",
+                app.clients.len(),
+                app.blocked_ips.len()
+            ),
+        ),
+    ];
+
+    if app.sharing.is_running() {
+        let t = app.meter.traffic();
+        rows.push((
+            "DOWN",
+            format!(
+                "{}  \u{00b7}  {}",
+                traffic::rate(t.rate_in),
+                traffic::bytes(t.total_in)
+            ),
+        ));
+        rows.push((
+            "UP",
+            format!(
+                "{}  \u{00b7}  {}",
+                traffic::rate(t.rate_out),
+                traffic::bytes(t.total_out)
+            ),
+        ));
+    }
+
+    for (label, value) in rows {
+        telemetry_row(ui, label, &value, width);
+    }
+}
+
+fn telemetry_row(ui: &mut Ui, label: &str, value: &str, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
+    let painter = ui.painter();
+    painter.text(
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        label,
+        theme::mono(9.0),
+        MUTED,
+    );
+    painter.text(
+        rect.right_center(),
+        Align2::RIGHT_CENTER,
+        value,
+        theme::font(12.0),
+        TEXT,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.left(), rect.bottom()),
+            egui::pos2(rect.right(), rect.bottom()),
+        ],
+        Stroke::new(1.0_f32, HAIR),
+    );
 }
 
 fn dial(ui: &mut Ui, rect: egui::Rect, state: &ShareState, time: f32) {
     let painter = ui.painter();
     let c = rect.center();
-    let r = 126.0;
+    let r = 124.0;
+    let tint = state_color(state);
 
+    // Soft glow: a fan whose alpha falls to zero well outside the ring, so no hard edge shows.
     let mut mesh = egui::Mesh::default();
     mesh.vertices.push(egui::epaint::Vertex {
         pos: c,
         uv: egui::epaint::WHITE_UV,
-        color: Color32::from_rgba_unmultiplied(0xA7, 0x8B, 0xFA, 30),
+        color: Color32::from_rgba_unmultiplied(0xA7, 0x8B, 0xFA, 34),
     });
-    let steps = 72u32;
+    let steps = 96u32;
     for step in 0..=steps {
         let angle = step as f32 / steps as f32 * std::f32::consts::TAU;
         mesh.vertices.push(egui::epaint::Vertex {
-            pos: c + Vec2::new(angle.cos(), angle.sin()) * r * 1.02,
+            pos: c + Vec2::new(angle.cos(), angle.sin()) * r * 1.32,
             uv: egui::epaint::WHITE_UV,
             color: Color32::TRANSPARENT,
         });
@@ -437,78 +507,101 @@ fn dial(ui: &mut Ui, rect: egui::Rect, state: &ShareState, time: f32) {
     }
     painter.add(egui::Shape::mesh(mesh));
 
-    // Bezel: a dark outer ring plus a soft specular arc along the top, which reads as depth.
-    painter.circle_stroke(c, r + 3.0, Stroke::new(2.0_f32, Color32::from_rgb(0x0E, 0x12, 0x17)));
-    painter.circle_stroke(c, r + 1.0, Stroke::new(1.0_f32, Color32::from_rgb(0x16, 0x1B, 0x22)));
+    // bezel: dark rim, inner rim, and a specular highlight along the top
+    painter.circle_filled(c, r + 6.0, Color32::from_rgb(0x0B, 0x0E, 0x12));
+    painter.circle_stroke(c, r + 2.0, Stroke::new(2.0_f32, Color32::from_rgb(0x14, 0x19, 0x1F)));
+    painter.circle_stroke(c, r, Stroke::new(1.0_f32, HAIR));
+
     let mut specular = Vec::new();
-    for step in 0..=24 {
-        let angle = std::f32::consts::PI * (1.05 + 0.9 * step as f32 / 24.0);
-        specular.push(c + Vec2::new(angle.cos(), angle.sin()) * (r + 1.0));
+    for step in 0..=26 {
+        let angle = std::f32::consts::PI * (1.06 + 0.88 * step as f32 / 26.0);
+        specular.push(c + Vec2::new(angle.cos(), angle.sin()) * (r + 2.0));
     }
     painter.add(Shape::line(
         specular,
-        Stroke::new(1.0_f32, Color32::from_rgb(0x2B, 0x33, 0x3E)),
+        Stroke::new(1.0_f32, Color32::from_rgb(0x2E, 0x37, 0x42)),
     ));
-    painter.circle_stroke(c, r, Stroke::new(1.0_f32, HAIR));
 
-    for i in 0..72 {
-        let angle = (i as f32 * 5.0 - 90.0).to_radians();
-        let major = i % 6 == 0;
-        let inner = r - if major { 18.0 } else { 12.0 };
-        let outer = r - 6.0;
+    // ticks: 60 marks, every fifth one longer and brighter
+    for index in 0..60 {
+        let angle = (index as f32 * 6.0 - 90.0).to_radians();
+        let major = index % 5 == 0;
+        let inner = r - if major { 16.0 } else { 9.0 };
+        let outer = r - 3.0;
         let dir = Vec2::new(angle.cos(), angle.sin());
         painter.line_segment(
             [c + dir * inner, c + dir * outer],
-            Stroke::new(1.0_f32, if major { HAIR_BRIGHT } else { HAIR }),
+            Stroke::new(
+                if major { 1.6_f32 } else { 1.0_f32 },
+                if major {
+                    Color32::from_rgb(0x3A, 0x44, 0x51)
+                } else {
+                    Color32::from_rgb(0x22, 0x29, 0x32)
+                },
+            ),
         );
     }
 
-    let tint = state_color(state);
+    // state ring
     match state {
         ShareState::Running { .. } => {
-            // Gentle breathing ring while live.
             let pulse = 0.5 + 0.5 * (time * 1.6).sin();
-            painter.circle_stroke(c, r, Stroke::new(1.5_f32 + pulse * 1.5, tint));
+            painter.circle_stroke(c, r, Stroke::new(1.6_f32 + pulse * 1.4, tint));
+        }
+        ShareState::Starting | ShareState::Stopping => {
+            let start = (time * 260.0) % 360.0;
+            let mut points = Vec::new();
+            for step in 0..=44 {
+                let angle = (start + 90.0 * step as f32 / 44.0).to_radians();
+                points.push(c + Vec2::new(angle.cos(), angle.sin()) * r);
+            }
+            painter.add(Shape::line(points, Stroke::new(2.4_f32, tint)));
         }
         ShareState::Error(_) => {
             painter.circle_stroke(c, r, Stroke::new(2.0_f32, tint));
         }
-        ShareState::Starting | ShareState::Stopping => {
-            // A sweeping arc so the transitional state is visibly moving.
-            let start = (time * 260.0) % 360.0;
-            let mut points = Vec::new();
-            for step in 0..=40 {
-                let angle = (start + 90.0 * step as f32 / 40.0).to_radians();
-                points.push(c + Vec2::new(angle.cos(), angle.sin()) * r);
-            }
-            painter.add(Shape::line(points, Stroke::new(2.5_f32, tint)));
+        ShareState::Stopped => {
+            painter.circle_stroke(c, r, Stroke::new(1.0_f32, HAIR_BRIGHT));
         }
-        ShareState::Stopped => {}
     }
 
-    let span = 24.0;
+    // glyph: a tunnel mouth - wide arch, straight jambs, heavy stroke so it reads at a glance
+    let span = 30.0;
+    let lift = 16.0;
     let mut arch = Vec::new();
-    for step in 0..=28 {
-        let angle = std::f32::consts::PI + std::f32::consts::PI * (step as f32 / 28.0);
-        arch.push(c + Vec2::new(angle.cos() * span, angle.sin() * span * 0.95) - Vec2::new(0.0, 28.0));
+    for step in 0..=32 {
+        let angle = std::f32::consts::PI + std::f32::consts::PI * (step as f32 / 32.0);
+        arch.push(c + Vec2::new(angle.cos() * span, angle.sin() * span) - Vec2::new(0.0, lift));
     }
-    painter.add(Shape::line(arch, Stroke::new(3.0_f32, tint)));
+    painter.add(Shape::line(arch, Stroke::new(3.2_f32, tint)));
     for side in [-1.0f32, 1.0] {
         let x = c.x + side * span;
         painter.line_segment(
-            [egui::pos2(x, c.y - 28.0), egui::pos2(x, c.y - 5.0)],
-            Stroke::new(3.0_f32, tint),
+            [egui::pos2(x, c.y - lift), egui::pos2(x, c.y + span * 0.62)],
+            Stroke::new(3.2_f32, tint),
         );
     }
-    painter.circle_filled(c + Vec2::new(0.0, -7.0), 4.5, tint);
+    // a faint inner arch gives the mouth a little depth
+    let mut inner = Vec::new();
+    for step in 0..=26 {
+        let angle = std::f32::consts::PI + std::f32::consts::PI * (step as f32 / 26.0);
+        inner.push(
+            c + Vec2::new(angle.cos() * (span - 9.0), angle.sin() * (span - 9.0))
+                - Vec2::new(0.0, lift),
+        );
+    }
+    painter.add(Shape::line(
+        inner,
+        Stroke::new(1.0_f32, tint.gamma_multiply(0.35)),
+    ));
 
     painter.text(
-        c + Vec2::new(0.0, 56.0),
+        c + Vec2::new(0.0, 52.0),
         Align2::CENTER_CENTER,
         state.sub().to_uppercase(),
-        theme::mono(10.0),
+        theme::mono(9.0),
         if matches!(state, ShareState::Stopped) {
-            MUTED
+            DIM
         } else {
             tint
         },
@@ -517,11 +610,10 @@ fn dial(ui: &mut Ui, rect: egui::Rect, state: &ShareState, time: f32) {
 
 // -------------------------------------------------------------------- form
 
-fn field_label(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(theme::mono(9.0)).color(MUTED));
-}
-
 fn form(app: &mut App, ui: &mut Ui) {
+    let total = ui.available_width() - PAD;
+    let column = ((total - GUTTER * 2.0) / 3.0).max(180.0);
+
     let adapters: Vec<(String, String)> = app
         .adapters
         .iter()
@@ -538,97 +630,186 @@ fn form(app: &mut App, ui: &mut Ui) {
         })
         .collect();
 
-    ui.columns(3, |columns| {
+    ui.horizontal_top(|ui| {
         // ---- SOURCE -------------------------------------------------------
-        field_label(&mut columns[0], "SOURCE \u{00b7} WHERE TRAFFIC LEAVES");
-        match app.source_mode() {
-            SourceMode::Vpn => {
-                combo(
-                    &mut columns[0],
-                    "source-vpn",
-                    &mut app.cfg.source_adapter_guid,
-                    &adapters,
-                    "Select a VPN adapter",
-                );
-                columns[0].add_space(4.0);
-                columns[0].label(
-                    RichText::new("The adapter's own connection profile is shared - if it is down, start the VPN first.")
-                        .font(theme::font(9.0))
-                        .color(DIM),
-                );
-            }
-            SourceMode::Proxy => {
-                columns[0].horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.cfg.proxy_host)
-                            .desired_width(150.0)
-                            .font(theme::mono(11.0)),
+        column_block(ui, column, |ui| {
+            caption(ui, "SOURCE \u{00b7} WHERE TRAFFIC LEAVES");
+            match app.source_mode() {
+                SourceMode::Vpn => {
+                    control_cell(ui, column, |ui| {
+                        select(
+                            ui,
+                            "source-vpn",
+                            column,
+                            &mut app.cfg.source_adapter_guid,
+                            &adapters,
+                            "Select a VPN adapter",
+                        );
+                    });
+                    ui.add_space(ROW_GAP);
+                    hint(
+                        ui,
+                        column,
+                        "Shares this adapter's own connection profile. If it is down, start the VPN first.",
                     );
-                    ui.label(RichText::new(":").font(theme::mono(11.0)).color(MUTED));
-                    let mut port = app.cfg.proxy_port.to_string();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut port)
-                                .desired_width(60.0)
-                                .font(theme::mono(11.0)),
-                        )
-                        .changed()
-                    {
-                        app.cfg.proxy_port = port.parse().unwrap_or(app.cfg.proxy_port);
-                    }
-                });
-                columns[0].add_space(4.0);
-                columns[0].label(
-                    RichText::new("Clients set this PC as their HTTP proxy; traffic exits through your local proxy client.")
-                        .font(theme::font(9.0))
-                        .color(DIM),
-                );
+                }
+                SourceMode::Proxy => {
+                    control_cell(ui, column, |ui| {
+                        ui.horizontal(|ui| {
+                            let half = (column - 12.0) / 2.0;
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.cfg.proxy_host)
+                                    .desired_width(half)
+                                    .font(theme::mono(11.0)),
+                            );
+                            let mut port = app.cfg.proxy_port.to_string();
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut port)
+                                        .desired_width(column - half - 10.0)
+                                        .font(theme::mono(11.0)),
+                                )
+                                .changed()
+                            {
+                                app.cfg.proxy_port =
+                                    port.parse().unwrap_or(app.cfg.proxy_port);
+                            }
+                        });
+                    });
+                    ui.add_space(ROW_GAP);
+                    hint(
+                        ui,
+                        column,
+                        "Clients set this PC as their HTTP proxy; traffic exits through your local proxy.",
+                    );
+                }
             }
-        }
+        });
+
+        ui.add_space(GUTTER);
 
         // ---- SINK ---------------------------------------------------------
-        field_label(&mut columns[1], "HOTSPOT \u{00b7} THE RADIO THAT BROADCASTS");
-        let mut hotspot_options = vec![(String::new(), "Auto (let Windows choose)".to_string())];
-        hotspot_options.extend(wifi.iter().cloned());
-        combo(
-            &mut columns[1],
-            "sink",
-            &mut app.cfg.hotspot_adapter_guid,
-            &hotspot_options,
-            "Auto",
-        );
-        columns[1].add_space(10.0);
-        field_label(&mut columns[1], "NETWORK NAME");
-        columns[1].add(
-            egui::TextEdit::singleline(&mut app.cfg.hotspot_ssid)
-                .desired_width(f32::INFINITY)
-                .font(theme::font(12.0)),
-        );
+        column_block(ui, column, |ui| {
+            caption(ui, "HOTSPOT \u{00b7} THE RADIO THAT BROADCASTS");
+            let mut options = vec![(String::new(), "Auto (let Windows choose)".to_string())];
+            options.extend(wifi.iter().cloned());
+            control_cell(ui, column, |ui| {
+                select(
+                    ui,
+                    "sink",
+                    column,
+                    &mut app.cfg.hotspot_adapter_guid,
+                    &options,
+                    "Auto",
+                );
+            });
+            ui.add_space(ROW_GAP);
+            caption(ui, "NETWORK NAME");
+            control_cell(ui, column, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.cfg.hotspot_ssid)
+                        .desired_width(column)
+                        .font(theme::font(12.0)),
+                );
+            });
+            hint(
+                ui,
+                column,
+                "A chosen adapter must be the one Windows tethers on, or start fails.",
+            );
+        });
+
+        ui.add_space(GUTTER);
 
         // ---- credentials ---------------------------------------------------
-        field_label(&mut columns[2], "PASSWORD");
-        columns[2].add(
-            egui::TextEdit::singleline(&mut app.cfg.hotspot_password)
-                .password(true)
-                .desired_width(f32::INFINITY)
-                .font(theme::font(12.0)),
-        );
-        columns[2].add_space(10.0);
-        field_label(&mut columns[2], "BAND");
-        combo_static(
-            &mut columns[2],
-            "band",
-            &mut app.cfg.hotspot_band,
-            &[
-                ("2.4".to_string(), "2.4 GHz (recommended)".to_string()),
-                ("5".to_string(), "5 GHz".to_string()),
-                ("auto".to_string(), "Auto".to_string()),
-            ],
-        );
+        column_block(ui, column, |ui| {
+            caption(ui, "PASSWORD");
+            control_cell(ui, column, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.cfg.hotspot_password)
+                        .password(true)
+                        .desired_width(column)
+                        .font(theme::font(12.0)),
+                );
+            });
+            ui.add_space(ROW_GAP);
+            caption(ui, "BAND");
+            control_cell(ui, column, |ui| {
+                select(
+                    ui,
+                    "band",
+                    column,
+                    &mut app.cfg.hotspot_band,
+                    &[
+                        ("2.4".to_string(), "2.4 GHz (recommended)".to_string()),
+                        ("5".to_string(), "5 GHz".to_string()),
+                        ("auto".to_string(), "Auto".to_string()),
+                    ],
+                    "2.4 GHz",
+                );
+            });
+        });
     });
 }
 
-fn combo(ui: &mut Ui, id: &str, value: &mut String, options: &[(String, String)], empty: &str) {
+fn column_block(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 0.0),
+        Layout::top_down(Align::Min),
+        |ui| {
+            ui.set_width(width);
+            add(ui);
+        },
+    );
+}
+
+fn caption(ui: &mut Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CAPTION_H), Sense::hover());
+    ui.painter().text(
+        rect.left_center(),
+        Align2::LEFT_CENTER,
+        text,
+        theme::mono(9.0),
+        MUTED,
+    );
+    ui.add_space(4.0);
+}
+
+fn hint(ui: &mut Ui, width: f32, text: &str) {
+    ui.add_space(6.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 0.0),
+        Layout::top_down(Align::Min),
+        |ui| {
+            ui.set_width(width);
+            ui.label(
+                RichText::new(text)
+                    .font(theme::font(9.0))
+                    .color(DIM),
+            );
+        },
+    );
+}
+
+fn control_cell(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, CONTROL_H),
+        Layout::top_down(Align::Min),
+        |ui| {
+            ui.set_width(width);
+            add(ui);
+        },
+    );
+}
+
+fn select(
+    ui: &mut Ui,
+    id: &str,
+    width: f32,
+    value: &mut String,
+    options: &[(String, String)],
+    empty: &str,
+) {
     let selected = options
         .iter()
         .find(|(key, _)| key == value)
@@ -637,24 +818,7 @@ fn combo(ui: &mut Ui, id: &str, value: &mut String, options: &[(String, String)]
 
     egui::ComboBox::from_id_salt(id)
         .selected_text(selected)
-        .width(ui.available_width())
-        .show_ui(ui, |ui| {
-            for (key, label) in options {
-                ui.selectable_value(value, key.clone(), label.clone());
-            }
-        });
-}
-
-fn combo_static(ui: &mut Ui, id: &str, value: &mut String, options: &[(String, String)]) {
-    let selected = options
-        .iter()
-        .find(|(key, _)| key == value)
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| value.clone());
-
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(selected)
-        .width(ui.available_width())
+        .width(width)
         .show_ui(ui, |ui| {
             for (key, label) in options {
                 ui.selectable_value(value, key.clone(), label.clone());
@@ -665,10 +829,16 @@ fn combo_static(ui: &mut Ui, id: &str, value: &mut String, options: &[(String, S
 // --------------------------------------------------------------------- log
 
 fn log_strip(app: &mut App, ui: &mut Ui) {
-    hairline(ui);
-    ui.add_space(4.0);
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), 1.0),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(rect, 0.0_f32, HAIR);
+    ui.add_space(6.0);
+
     ui.horizontal(|ui| {
         ui.add_space(PAD);
+
         let arrow = if app.log_open { "\u{25be}" } else { "\u{25b8}" };
         if ui
             .button(RichText::new(arrow).font(theme::mono(10.0)).color(MUTED))
@@ -676,10 +846,20 @@ fn log_strip(app: &mut App, ui: &mut Ui) {
         {
             app.log_open = !app.log_open;
         }
-        let last = app.log.last().unwrap_or_else(|| "no output yet".into());
-        let mut preview: String = last.chars().take(72).collect();
-        if last.chars().count() > 72 {
-            preview.push_str("...");
+
+        // One line of the latest *meaningful* output: DEBUG chatter is skipped, and the text is
+        // clipped so it can never reach the actions on the right.
+        let snapshot = app.log.snapshot();
+        let last = snapshot
+            .iter()
+            .rev()
+            .find(|line| !line.contains("DEBUG"))
+            .cloned()
+            .or_else(|| app.log.last())
+            .unwrap_or_else(|| "no output yet".into());
+        let mut preview: String = last.chars().take(64).collect();
+        if last.chars().count() > 64 {
+            preview.push_str("\u{2026}");
         }
         ui.label(
             RichText::new(format!("LOG   {preview}"))
@@ -689,21 +869,9 @@ fn log_strip(app: &mut App, ui: &mut Ui) {
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(PAD);
-            if let Some(release) = app.update.clone() {
-                let chip = egui::Button::new(
-                    RichText::new(format!("UPDATE {}", release.version))
-                        .font(theme::mono(9.0))
-                        .color(BG),
-                )
-                .fill(ACCENT);
-                if ui.add(chip).clicked() {
-                    app.update_dialog = true;
-                }
-            }
-            if ui
-                .button(RichText::new("Traffic").font(theme::font(10.0)))
-                .clicked()
-            {
+            ui.spacing_mut().item_spacing.x = 8.0;
+
+            if ui.button(RichText::new("Traffic").font(theme::font(10.0))).clicked() {
                 app.traffic_open = true;
             }
             if ui
@@ -718,13 +886,22 @@ fn log_strip(app: &mut App, ui: &mut Ui) {
             if ui.button(RichText::new("Save").font(theme::font(10.0))).clicked() {
                 app.save();
             }
-            if !app.elevated {
-                ui.label(RichText::new("not elevated").font(theme::mono(9.0)).color(BAD));
+            if let Some(release) = app.update.clone() {
+                let chip = egui::Button::new(
+                    RichText::new(format!("UPDATE {}", release.version))
+                        .font(theme::mono(9.0))
+                        .color(BG),
+                )
+                .fill(ACCENT);
+                if ui.add(chip).clicked() {
+                    app.update_dialog = true;
+                }
             }
         });
     });
 
     if app.log_open {
+        ui.add_space(4.0);
         egui::ScrollArea::vertical()
             .stick_to_bottom(true)
             .auto_shrink([false, false])
@@ -749,40 +926,42 @@ fn second_for(line: &str) -> Color32 {
 
 // ----------------------------------------------------------------- windows
 
+fn window_frame() -> egui::Frame {
+    egui::Frame::none()
+        .fill(Color32::from_rgb(0x0D, 0x11, 0x15))
+        .stroke(Stroke::new(1.0_f32, HAIR_BRIGHT))
+        .inner_margin(14.0)
+}
+
 fn devices_window(app: &mut App, ctx: &egui::Context) {
     let mut open = app.devices_open;
-    egui::Window::new(RichText::new("Devices").color(TEXT).font(theme::font(18.0)))
+    egui::Window::new(RichText::new("Devices").color(TEXT).font(theme::font(17.0)))
         .open(&mut open)
         .resizable(true)
-        .default_size([560.0, 420.0])
-        .frame(
-            egui::Frame::none()
-                .fill(BG)
-                .stroke(Stroke::new(1.0_f32, HAIR))
-                .inner_margin(12.0),
-        )
+        .default_size([580.0, 440.0])
+        .frame(window_frame())
         .show(ctx, |ui| devices_body(app, ui));
     app.devices_open = open;
 }
 
 fn devices_body(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
-        field_label(ui, "LIMIT");
+        caption(ui, "LIMIT");
         let limit = ui.add(
             egui::TextEdit::singleline(&mut app.limit_text)
-                .desired_width(36.0)
+                .desired_width(34.0)
                 .font(theme::mono(10.0)),
         );
         if limit.changed() {
             app.cfg.max_devices = app.limit_text.trim().parse().unwrap_or(0);
             let _ = app.cfg.save();
         }
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         let mut whitelist = app.cfg.whitelist_only;
         if ui
             .checkbox(
                 &mut whitelist,
-                RichText::new("Allow only listed MACs").font(theme::font(10.0)),
+                RichText::new("Only listed MACs").font(theme::font(10.0)),
             )
             .changed()
         {
@@ -790,7 +969,7 @@ fn devices_body(app: &mut App, ui: &mut Ui) {
             let _ = app.cfg.save();
             app.enforce();
         }
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         if ui.button(RichText::new("Apply").font(theme::font(10.0))).clicked() {
             app.enforce();
         }
@@ -802,26 +981,26 @@ fn devices_body(app: &mut App, ui: &mut Ui) {
         }
     });
 
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     ui.label(
         RichText::new(format!(
-            "{} connected \u{00b7} {} blocked \u{00b7} hotspot 192.168.137.0/24",
+            "{} connected \u{00b7} {} blocked",
             app.clients.len(),
             app.blocked_ips.len()
         ))
         .font(theme::mono(9.0))
         .color(MUTED),
     );
-    ui.add_space(4.0);
+    ui.add_space(6.0);
 
     egui::CollapsingHeader::new(
-        RichText::new("MAC lists \u{00b7} allowed and banned addresses")
+        RichText::new("MAC lists")
             .font(theme::mono(9.0))
             .color(MUTED),
     )
     .id_salt("mac-lists")
     .show(ui, |ui| {
-        field_label(ui, "ALLOWED");
+        caption(ui, "ALLOWED");
         let mut allowed = app.cfg.whitelist_macs.clone();
         if ui
             .add(
@@ -837,7 +1016,7 @@ fn devices_body(app: &mut App, ui: &mut Ui) {
             let _ = app.cfg.save();
             app.enforce();
         }
-        field_label(ui, "BANNED");
+        caption(ui, "BANNED");
         let mut banned = app.cfg.banned_macs.clone();
         if ui
             .add(
@@ -856,7 +1035,6 @@ fn devices_body(app: &mut App, ui: &mut Ui) {
     });
 
     ui.add_space(6.0);
-
     if app.clients.is_empty() {
         ui.label(
             RichText::new("No devices on the hotspot yet.")
@@ -875,11 +1053,11 @@ fn devices_body(app: &mut App, ui: &mut Ui) {
                 let banned = access::parse_list(&app.cfg.banned_macs).contains(&mac);
                 let kicked = app.kicked.contains(&mac);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("\u{25cf}").font(theme::font(8.0)).color(if banned || kicked {
-                        BAD
-                    } else {
-                        OK
-                    }));
+                    ui.label(
+                        RichText::new("\u{25cf}")
+                            .font(theme::font(8.0))
+                            .color(if banned || kicked { BAD } else { OK }),
+                    );
                     ui.label(
                         RichText::new(format!("{}   {}", client.ip, client.mac))
                             .font(theme::mono(10.0))
@@ -927,21 +1105,16 @@ fn diagnostics_window(app: &mut App, ctx: &egui::Context) {
     egui::Window::new(
         RichText::new("Diagnostics")
             .color(TEXT)
-            .font(theme::font(18.0)),
+            .font(theme::font(17.0)),
     )
     .open(&mut open)
     .resizable(true)
-    .default_size([640.0, 460.0])
-    .frame(
-        egui::Frame::none()
-            .fill(BG)
-            .stroke(Stroke::new(1.0_f32, HAIR))
-            .inner_margin(12.0),
-    )
+    .default_size([660.0, 480.0])
+    .frame(window_frame())
     .show(ctx, |ui| {
         ui.label(
             RichText::new(format!(
-                "elevated: {}   adapters: {}   state: {}",
+                "elevated {}   adapters {}   state {}",
                 app.elevated,
                 app.adapters.len(),
                 app.state().word()
@@ -949,17 +1122,7 @@ fn diagnostics_window(app: &mut App, ctx: &egui::Context) {
             .font(theme::mono(9.0))
             .color(MUTED),
         );
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(format!("source: {:?}   sink: {}", app.source_mode(), {
-                app.hotspot_adapter().map(|a| a.name.clone()).unwrap_or_else(|| "Auto".into())
-            }))
-            .font(theme::mono(9.0))
-            .color(MUTED),
-        );
         ui.add_space(8.0);
-        hairline(ui);
-        ui.add_space(6.0);
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -967,7 +1130,7 @@ fn diagnostics_window(app: &mut App, ctx: &egui::Context) {
                 for adapter in &app.adapters {
                     ui.label(
                         RichText::new(format!(
-                            "{:<9} {:<28} {:<15} {}",
+                            "{:<9} {:<26} {:<15} {}",
                             adapter.kind.label(),
                             adapter.name,
                             adapter.ipv4.clone().unwrap_or_else(|| "-".into()),
@@ -977,7 +1140,7 @@ fn diagnostics_window(app: &mut App, ctx: &egui::Context) {
                         .color(if adapter.up { SECOND } else { DIM }),
                     );
                 }
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 for line in app.log.snapshot().iter().rev().take(120).rev() {
                     let tint = second_for(line);
                     ui.label(RichText::new(line).font(theme::mono(9.0)).color(tint));
@@ -985,6 +1148,96 @@ fn diagnostics_window(app: &mut App, ctx: &egui::Context) {
             });
     });
     app.diagnostics_open = open;
+}
+
+fn traffic_window(app: &mut App, ctx: &egui::Context) {
+    let mut open = app.traffic_open;
+    egui::Window::new(RichText::new("Traffic").color(TEXT).font(theme::font(17.0)))
+        .open(&mut open)
+        .resizable(true)
+        .default_size([560.0, 440.0])
+        .frame(window_frame())
+        .show(ctx, |ui| {
+            let t = app.meter.traffic().clone();
+            if !t.sampled {
+                ui.label(
+                    RichText::new("Start sharing to measure traffic.")
+                        .font(theme::font(11.0))
+                        .color(MUTED),
+                );
+                return;
+            }
+
+            ui.horizontal(|ui| {
+                traffic_stat(ui, "DOWN", traffic::rate(t.rate_in), traffic::bytes(t.total_in), OK);
+                ui.add_space(36.0);
+                traffic_stat(ui, "UP", traffic::rate(t.rate_out), traffic::bytes(t.total_out), ACCENT);
+            });
+
+            ui.add_space(14.0);
+            sparkline(ui, &t.history_in, OK, "download");
+            ui.add_space(12.0);
+            sparkline(ui, &t.history_out, ACCENT, "upload");
+
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(
+                    "Totals are for the hotspot interface. Windows exposes no per-client byte \
+                     counters, so per-device figures are not available.",
+                )
+                .font(theme::font(9.0))
+                .color(DIM),
+            );
+        });
+    app.traffic_open = open;
+}
+
+fn traffic_stat(ui: &mut Ui, label: &str, rate: String, total: String, color: Color32) {
+    ui.vertical(|ui| {
+        ui.label(RichText::new(label).font(theme::mono(9.0)).color(MUTED));
+        ui.label(RichText::new(rate).font(theme::font(22.0)).color(color));
+        ui.label(RichText::new(total).font(theme::mono(10.0)).color(SECOND));
+    });
+}
+
+fn sparkline(ui: &mut Ui, data: &VecDeque<f32>, color: Color32, caption: &str) {
+    ui.label(RichText::new(caption).font(theme::mono(9.0)).color(DIM));
+    let height = 62.0;
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 6.0_f32, Color32::from_rgb(0x0B, 0x0E, 0x12));
+
+    for step in 1..4 {
+        let y = rect.top() + rect.height() * step as f32 / 4.0;
+        painter.line_segment(
+            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+            Stroke::new(1.0_f32, HAIR),
+        );
+    }
+
+    if data.len() < 2 {
+        return;
+    }
+
+    let peak = data.iter().cloned().fold(0.0f32, f32::max).max(1.0);
+    let step = rect.width() / (data.len() - 1).max(1) as f32;
+    let mut points = Vec::with_capacity(data.len());
+    for (index, value) in data.iter().enumerate() {
+        let x = rect.left() + index as f32 * step;
+        let y = rect.bottom() - 4.0 - (value / peak) * (rect.height() - 8.0);
+        points.push(egui::pos2(x, y));
+    }
+
+    let mut area = points.clone();
+    area.push(egui::pos2(rect.right(), rect.bottom()));
+    area.push(egui::pos2(rect.left(), rect.bottom()));
+    painter.add(Shape::convex_polygon(
+        area,
+        color.gamma_multiply(0.18),
+        Stroke::NONE,
+    ));
+    painter.add(Shape::line(points, Stroke::new(1.5_f32, color)));
 }
 
 fn update_window(app: &mut App, ctx: &egui::Context) {
@@ -997,17 +1250,12 @@ fn update_window(app: &mut App, ctx: &egui::Context) {
     egui::Window::new(
         RichText::new(format!("Aelivrya {}", release.version))
             .color(TEXT)
-            .font(theme::font(18.0)),
+            .font(theme::font(17.0)),
     )
     .open(&mut open)
     .resizable(true)
     .default_size([520.0, 380.0])
-    .frame(
-        egui::Frame::none()
-            .fill(BG)
-            .stroke(Stroke::new(1.0_f32, HAIR))
-            .inner_margin(16.0),
-    )
+    .frame(window_frame())
     .show(ctx, |ui| {
         ui.label(
             RichText::new(format!("you are running {}", env!("CARGO_PKG_VERSION")))
@@ -1063,99 +1311,4 @@ fn update_window(app: &mut App, ctx: &egui::Context) {
         );
     });
     app.update_dialog = open;
-}
-
-fn traffic_window(app: &mut App, ctx: &egui::Context) {
-    let mut open = app.traffic_open;
-    egui::Window::new(RichText::new("Traffic").color(TEXT).font(theme::font(18.0)))
-        .open(&mut open)
-        .resizable(true)
-        .default_size([540.0, 430.0])
-        .frame(
-            egui::Frame::none()
-                .fill(BG)
-                .stroke(Stroke::new(1.0_f32, HAIR))
-                .inner_margin(14.0),
-        )
-        .show(ctx, |ui| {
-            let t = app.meter.traffic().clone();
-            if !t.sampled {
-                ui.label(
-                    RichText::new("Start sharing to measure traffic.")
-                        .font(theme::font(11.0))
-                        .color(MUTED),
-                );
-                return;
-            }
-
-            ui.horizontal(|ui| {
-                traffic_stat(ui, "DOWN", traffic::rate(t.rate_in), traffic::bytes(t.total_in), OK);
-                ui.add_space(28.0);
-                traffic_stat(ui, "UP", traffic::rate(t.rate_out), traffic::bytes(t.total_out), ACCENT);
-            });
-
-            ui.add_space(12.0);
-            sparkline(ui, &t.history_in, OK, "download");
-            ui.add_space(10.0);
-            sparkline(ui, &t.history_out, ACCENT, "upload");
-
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(
-                    "Totals are for the hotspot interface. Windows exposes no per-client byte \
-                     counters, so per-device figures are not available.",
-                )
-                .font(theme::font(9.0))
-                .color(DIM),
-            );
-        });
-    app.traffic_open = open;
-}
-
-fn traffic_stat(ui: &mut Ui, label: &str, rate: String, total: String, color: Color32) {
-    ui.vertical(|ui| {
-        ui.label(RichText::new(label).font(theme::mono(9.0)).color(MUTED));
-        ui.label(RichText::new(rate).font(theme::font(24.0)).color(color));
-        ui.label(RichText::new(total).font(theme::mono(10.0)).color(SECOND));
-    });
-}
-
-fn sparkline(ui: &mut Ui, data: &VecDeque<f32>, color: Color32, caption: &str) {
-    ui.label(RichText::new(caption).font(theme::mono(9.0)).color(DIM));
-    let height = 64.0;
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 6.0_f32, Color32::from_rgb(0x0C, 0x0F, 0x13));
-
-    for step in 1..4 {
-        let y = rect.top() + rect.height() * step as f32 / 4.0;
-        painter.line_segment(
-            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-            Stroke::new(1.0_f32, HAIR),
-        );
-    }
-
-    if data.len() < 2 {
-        return;
-    }
-
-    let peak = data.iter().cloned().fold(0.0f32, f32::max).max(1.0);
-    let step = rect.width() / (data.len() - 1).max(1) as f32;
-    let mut points = Vec::with_capacity(data.len());
-    for (index, value) in data.iter().enumerate() {
-        let x = rect.left() + index as f32 * step;
-        let y = rect.bottom() - 4.0 - (value / peak) * (rect.height() - 8.0);
-        points.push(egui::pos2(x, y));
-    }
-
-    let mut area = points.clone();
-    area.push(egui::pos2(rect.right(), rect.bottom()));
-    area.push(egui::pos2(rect.left(), rect.bottom()));
-    painter.add(Shape::convex_polygon(
-        area,
-        color.gamma_multiply(0.18),
-        Stroke::NONE,
-    ));
-    painter.add(Shape::line(points, Stroke::new(1.5_f32, color)));
 }

@@ -46,7 +46,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Aelivrya")
-            .with_inner_size([1060.0, 780.0])
+            .with_inner_size([1060.0, 744.0])
             .with_min_inner_size([960.0, 690.0])
             .with_decorations(false),
         ..Default::default()
