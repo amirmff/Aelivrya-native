@@ -119,12 +119,42 @@ pub fn decide(policy: &Policy, clients: &[Client]) -> Vec<Blocked> {
     blocked
 }
 
+/// COM reports access denial as a bare HRESULT, and the message Windows attaches to it
+/// ("Fast Cache data not found") means nothing to a user. Translate once, here.
+fn friendly(message: String) -> String {
+    if message.contains("0x80070005") || message.contains("Access is denied") {
+        "NotElevated: firewall rules need administrator rights (restart Aelivrya as admin)"
+            .to_string()
+    } else {
+        message
+    }
+}
+
 fn firewall() -> Result<(INetFwPolicy2, INetFwRules), String> {
+    const E_ACCESSDENIED: u32 = 0x8007_0005;
+
+    let denied = || {
+        "NotElevated: firewall rules need administrator rights (restart Aelivrya as admin)"
+            .to_string()
+    };
+
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let policy: INetFwPolicy2 =
-            CoCreateInstance(&NetFwPolicy2, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
-        let rules = policy.Rules().map_err(|e| e.to_string())?;
+        let policy: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_ALL)
+            .map_err(|e| {
+                if e.code().0 as u32 == E_ACCESSDENIED {
+                    denied()
+                } else {
+                    format!("firewall unavailable: {e}")
+                }
+            })?;
+        let rules = policy.Rules().map_err(|e| {
+            if e.code().0 as u32 == E_ACCESSDENIED {
+                denied()
+            } else {
+                format!("firewall rules unavailable: {e}")
+            }
+        })?;
         Ok((policy, rules))
     }
 }
@@ -162,6 +192,10 @@ fn add_rule(rules: &INetFwRules, ip: &str) -> Result<(), String> {
 
 /// Permit hotspot clients to reach the relay port.
 pub fn allow_relay(port: u16) -> Result<(), String> {
+    allow_relay_inner(port).map_err(friendly)
+}
+
+fn allow_relay_inner(port: u16) -> Result<(), String> {
     let (_policy, rules) = firewall()?;
     let name = BSTR::from(format!("{RELAY_RULE}{port}"));
     unsafe {
@@ -190,6 +224,10 @@ pub fn allow_relay(port: u16) -> Result<(), String> {
 
 /// Bring the firewall in line with `blocked`, removing rules for addresses that are now allowed.
 pub fn apply(blocked: &[Blocked], previously_blocked: &[String]) -> Result<(), String> {
+    apply_inner(blocked, previously_blocked).map_err(friendly)
+}
+
+fn apply_inner(blocked: &[Blocked], previously_blocked: &[String]) -> Result<(), String> {
     let (_policy, rules) = firewall()?;
 
     for ip in previously_blocked {
@@ -208,6 +246,10 @@ pub fn apply(blocked: &[Blocked], previously_blocked: &[String]) -> Result<(), S
 
 /// Remove every rule we know about.
 pub fn clear(ips: &[String]) -> Result<(), String> {
+    clear_inner(ips).map_err(friendly)
+}
+
+fn clear_inner(ips: &[String]) -> Result<(), String> {
     let (_policy, rules) = firewall()?;
     for ip in ips {
         remove_rule(&rules, ip);
