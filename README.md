@@ -26,7 +26,7 @@ start.
 | Hotspot state + client count | native, via the tethering manager |
 | Devices window | live list, per-device **Ban/Allow**, device limit, whitelist mode, Apply, Clear blocks |
 | Enforcement | native INetFwPolicy2 COM rules (Aelivrya Block <ip>), re-evaluated every 3 s |
-| Single-exe packaging | pending (release profile + UAC manifest) |
+| Single-exe packaging | 3.19 MB exe: UAC manifest, DPI awareness, icon, version resource |
 
 ## Architecture
 
@@ -66,12 +66,21 @@ Aelivrya-native.exe --probe on a normal desktop:
 The Python build spent seconds on PowerShell for the same information; that is the reason the
 port exists.
 
+## Install
+
+Download **`Aelivrya.exe`** from [Releases](https://github.com/amirmff/Aelivrya-native/releases)
+and run it. Accept the UAC prompt - ICS, the hotspot and firewall rules all need an elevated token.
+One file, no installer, no runtime.
+
+The binary embeds `requireAdministrator`, per-monitor-v2 DPI awareness, the icon and a version
+resource; CI checks the first two on every tag and refuses to publish without them.
+
 ## Build
 
 ```powershell
 rustup default stable-x86_64-pc-windows-msvc
 cargo run                 # debug
-cargo build --release     # target\release\Aelivrya-native.exe
+cargo build --release     # target\\release\\Aelivrya.exe (~3.2 MB)
 ```
 
 Requires the MSVC C++ build tools (the linker) and Rust 1.75+.
