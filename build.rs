@@ -10,7 +10,15 @@ fn main() {
 
     let mut resource = winres::WindowsResource::new();
     resource.set_icon("assets/app.ico");
-    resource.set_manifest_file("assets/app.manifest");
+
+    // Debug builds skip the admin manifest so the UI can be driven without a UAC prompt.
+    // Release builds always embed it; the CI check fails if it is missing.
+    let elevated = std::env::var("AELIVRYA_NO_MANIFEST").is_err();
+    if elevated {
+        resource.set_manifest_file("assets/app.manifest");
+    } else {
+        println!("cargo:warning=building without the admin manifest (dev only)");
+    }
     resource.set("FileDescription", "Aelivrya - VPN Share");
     resource.set("ProductName", "Aelivrya");
     resource.set("OriginalFilename", "Aelivrya.exe");

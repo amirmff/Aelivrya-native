@@ -54,6 +54,12 @@ fn probe() {
         );
     }
 
+    let caps = crate::core::ics::capabilities();
+    println!(
+        "HNetCfg: available={} sharing_installed={} ({})",
+        caps.available, caps.sharing_installed, caps.detail
+    );
+
     let t = Instant::now();
     let on = crate::core::tethering::is_on("");
     println!("hotspot on: {on}  ({} ms)", t.elapsed().as_millis());

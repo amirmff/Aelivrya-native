@@ -64,14 +64,27 @@ impl App {
 
         let cfg = Config::load();
         let mode = Mode::from_config(&cfg.sharing_mode);
-        let log = Log::new(800);
+        let log = Log::to_disk(800, &crate::core::app_dir());
         log.info(format!("Aelivrya {} (native)", env!("CARGO_PKG_VERSION")));
+        if let Some(path) = log.path() {
+            log.debug(format!("Log file: {}", path.display()));
+        }
 
         let elevated = net::is_elevated();
         if elevated {
             log.info("Running elevated.");
         } else {
-            log.warn("Not elevated — ICS and the hotspot will fail.");
+            log.warn("Not elevated - ICS and the hotspot will fail.");
+        }
+
+        let ics = crate::core::ics::capabilities();
+        if ics.available {
+            log.info(format!(
+                "HNetCfg reachable; ICS installed: {}",
+                ics.sharing_installed
+            ));
+        } else {
+            log.warn(format!("HNetCfg unavailable: {}", ics.detail));
         }
 
         let adapters = net::adapters();

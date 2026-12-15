@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod config;
+pub mod ics;
 pub mod logging;
 pub mod net;
 pub mod sharing;
