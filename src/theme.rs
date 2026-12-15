@@ -65,18 +65,18 @@ pub fn install_style(ctx: &egui::Context) {
     visuals.window_fill = BG;
     visuals.extreme_bg_color = PANEL;
     visuals.faint_bg_color = RAIL;
-    visuals.window_stroke = egui::Stroke::new(1.0, HAIR);
+    visuals.window_stroke = egui::Stroke::new(1.0_f32, HAIR);
     visuals.widgets.noninteractive.bg_fill = BG;
-    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, SECOND);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, SECOND);
     visuals.widgets.inactive.bg_fill = PANEL;
-    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, SECOND);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, SECOND);
     visuals.widgets.inactive.weak_bg_fill = PANEL;
     visuals.widgets.hovered.bg_fill = HAIR_BRIGHT;
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
     visuals.widgets.active.bg_fill = HAIR_BRIGHT;
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, TEXT);
     visuals.selection.bg_fill = ACCENT.gamma_multiply(0.35);
-    visuals.selection.stroke = egui::Stroke::new(1.0, TEXT);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, TEXT);
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();

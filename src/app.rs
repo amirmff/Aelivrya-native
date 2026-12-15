@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::core::access::{self, Policy};
 use crate::core::config::Config;
 use crate::core::logging::Log;
 use crate::core::net::{self, Adapter, Client};
@@ -49,8 +50,11 @@ pub struct App {
     pub elevated: bool,
     pub alert: Option<String>,
     pub limit_text: String,
+    pub blocked_ips: Vec<String>,
+    enforce_note: bool,
     last_adapters: Instant,
     last_clients: Instant,
+    last_enforce: Instant,
 }
 
 impl App {
@@ -85,8 +89,11 @@ impl App {
             log_open: false,
             elevated,
             alert: None,
+            blocked_ips: Vec::new(),
+            enforce_note: false,
             last_adapters: Instant::now(),
             last_clients: Instant::now(),
+            last_enforce: Instant::now(),
         };
         app.sharing = Sharing::new(app.log.clone());
         app.autoselect();
@@ -122,6 +129,77 @@ impl App {
         }
     }
 
+    pub fn policy(&self) -> Policy {
+        Policy {
+            max_devices: self.limit_text.trim().parse().unwrap_or(0),
+            whitelist_only: self.cfg.whitelist_only,
+            whitelist: access::parse_list(&self.cfg.whitelist_macs),
+            banned: access::parse_list(&self.cfg.banned_macs),
+        }
+    }
+
+    /// Re-evaluate who may stay and push the result into the firewall.
+    pub fn enforce(&mut self) {
+        if !self.elevated {
+            if !self.enforce_note {
+                self.enforce_note = true;
+                self.log.warn("Device controls need administrator rights.");
+            }
+            return;
+        }
+        let blocked = access::decide(&self.policy(), &self.clients);
+        let current: Vec<String> = blocked.iter().map(|b| b.ip.clone()).collect();
+        if current == self.blocked_ips {
+            return;
+        }
+        match access::apply(&blocked, &self.blocked_ips) {
+            Ok(()) => {
+                for entry in &blocked {
+                    self.log.warn(format!(
+                        "Blocked {} ({}) - {}",
+                        entry.ip, entry.mac, entry.reason
+                    ));
+                }
+                self.blocked_ips = current;
+            }
+            Err(message) => self
+                .log
+                .error(format!("Could not apply device rules: {message}")),
+        }
+    }
+
+    pub fn ban(&mut self, mac: &str) {
+        let mut list = access::parse_list(&self.cfg.banned_macs);
+        let mac = access::normalise_mac(mac);
+        if !list.contains(&mac) {
+            list.push(mac);
+        }
+        self.cfg.banned_macs = list.join(",");
+        let _ = self.cfg.save();
+        self.enforce();
+    }
+
+    pub fn allow(&mut self, mac: &str) {
+        let mac = access::normalise_mac(mac);
+        let list: Vec<String> = access::parse_list(&self.cfg.banned_macs)
+            .into_iter()
+            .filter(|entry| entry != &mac)
+            .collect();
+        self.cfg.banned_macs = list.join(",");
+        let _ = self.cfg.save();
+        self.enforce();
+    }
+
+    pub fn clear_blocks(&mut self) {
+        match access::clear(&self.blocked_ips) {
+            Ok(()) => {
+                self.blocked_ips.clear();
+                self.log.info("Cleared the Aelivrya firewall rules.");
+            }
+            Err(message) => self.log.error(format!("Could not clear rules: {message}")),
+        }
+    }
+
     pub fn state(&self) -> ShareState {
         self.sharing.state()
     }
@@ -146,6 +224,11 @@ impl App {
             }
         } else if !self.sharing.is_running() {
             self.clients.clear();
+        }
+
+        if self.sharing.is_running() && self.last_enforce.elapsed() > Duration::from_secs(3) {
+            self.last_enforce = Instant::now();
+            self.enforce();
         }
 
         if !self.sharing.is_busy() {

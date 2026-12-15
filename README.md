@@ -24,7 +24,8 @@ start.
 | Config load/save | working (`config.json` beside the exe) |
 | Start / stop sharing | native, via WinRT NetworkOperatorTetheringManager |
 | Hotspot state + client count | native, via the tethering manager |
-| Devices window | lists clients; kick/ban pending |
+| Devices window | live list, per-device **Ban/Allow**, device limit, whitelist mode, Apply, Clear blocks |
+| Enforcement | native INetFwPolicy2 COM rules (Aelivrya Block <ip>), re-evaluated every 3 s |
 | Single-exe packaging | pending (release profile + UAC manifest) |
 
 ## Architecture
@@ -79,7 +80,8 @@ Requires the MSVC C++ build tools (the linker) and Rust 1.75+.
 
 1. **Native sharing** — replace the PowerShell bridge with `NetworkOperatorTetheringManager` and
    the HNetCfg COM object directly.
-2. **Devices and access** — kick, ban, device limit, whitelist, enforced with scoped firewall rules.
+2. **Devices and access** — done: policy is pure + unit-tested, enforcement uses INetFwPolicy2
+   directly. Hard per-client blocking of *forwarded* traffic still needs a WFP filter.
 3. **Packaging** — release profile, UAC manifest, embedded icon and version resource, signed-size
    single exe.
 4. **Updates** — GitHub release check with digest verification and self-replace (without the

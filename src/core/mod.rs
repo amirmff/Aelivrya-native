@@ -1,5 +1,6 @@
 //! Platform-facing core: configuration, logging, networking and sharing.
 
+pub mod access;
 pub mod config;
 pub mod logging;
 pub mod net;
