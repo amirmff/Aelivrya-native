@@ -1,0 +1,78 @@
+# Aelivrya Native
+
+A Rust + egui rebuild of [Aelivrya](https://github.com/amirmff/Aelivrya) — share one VPN connection
+with every device on your Windows hotspot.
+
+The Python/Tk build worked, but its UI was drawn through a 1990s canvas (no antialiasing, faked
+rounded corners, fragile DPI) and every crash came from PyInstaller packaging. This is the same
+product with a native renderer: GPU-drawn, antialiased at any DPI, one self-contained exe, instant
+start.
+
+> **Status: early port.** The shell, networking and dial are working; the sharing path is still
+> bridged. See [Roadmap](#roadmap).
+
+![Aelivrya Native](docs/screenshot.png)
+
+## What works
+
+| Area | State |
+|---|---|
+| Instrument shell — custom chrome, rail, dial, telemetry, form, log | working |
+| Adapter enumeration | native, via `GetAdaptersAddresses` |
+| Hotspot client discovery | native, via `GetIpNetTable` |
+| Elevation check | native, via the process token |
+| Config load/save | working (`config.json` beside the exe) |
+| Start / stop sharing | **bridged** to a short PowerShell call (WinRT tethering) |
+| Devices window | lists clients; kick/ban pending |
+| Single-exe packaging | pending (release profile + UAC manifest) |
+
+## Architecture
+
+```
+src/
+├── main.rs            window creation, viewport options
+├── app.rs             state, frame loop, actions
+├── theme.rs           palette, typography, widget styling
+├── ui.rs              chrome, rail, dial, form, log, devices window
+└── core/
+    ├── net.rs         adapters, clients, elevation (IP Helper / token)
+    ├── sharing.rs     ShareState + sharing orchestration
+    ├── config.rs      serde settings
+    └── logging.rs     in-memory ring the UI renders
+```
+
+Deliberate choices:
+
+- **Dependencies are pinned** (`eframe`/`egui` 0.29). Newer egui releases changed the app trait and
+  context API mid-port; pinning keeps the build reproducible.
+- **The UI never blocks.** Sharing runs on a worker thread and reports through shared state.
+- **Drawing over widgets.** The dial, rail, mark and hairlines are painted with egui primitives:
+  the glow is a vertex-coloured triangle fan, the arch is a polyline. No textures, no bitmaps, so
+  everything is sharp at any scale.
+
+## Build
+
+```powershell
+rustup default stable-x86_64-pc-windows-msvc
+cargo run                 # debug
+cargo build --release     # target\release\Aelivrya-native.exe
+```
+
+Requires the MSVC C++ build tools (the linker) and Rust 1.75+.
+
+## Roadmap
+
+1. **Native sharing** — replace the PowerShell bridge with `NetworkOperatorTetheringManager` and
+   the HNetCfg COM object directly.
+2. **Devices and access** — kick, ban, device limit, whitelist, enforced with scoped firewall rules.
+3. **Packaging** — release profile, UAC manifest, embedded icon and version resource, signed-size
+   single exe.
+4. **Updates** — GitHub release check with digest verification and self-replace (without the
+   onefile environment bug the Python build hit).
+5. **Parity pass** — config migration from the Python build, log files on disk, proxy mode relay.
+
+## Licence
+
+MIT for this port. The original project and its provenance are documented in
+[Aelivrya](https://github.com/amirmff/Aelivrya/blob/main/NOTICE.md); it is based on
+[Unteonm/VPNShare](https://github.com/Unteonm/VPNShare), which carries no licence.
