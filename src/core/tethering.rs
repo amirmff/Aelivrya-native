@@ -1,15 +1,28 @@
-//! WinRT Mobile Hotspot control, called directly instead of through a shell.
+//! WinRT Mobile Hotspot control plus the resolution rules from `docs/DESIGN.md`.
 //!
-//! `NetworkOperatorTetheringManager` is the same API the Python build reached through
-//! PowerShell, so removing the bridge removes the multi-second startup cost with it.
+//! Two things this module refuses to do: guess a source, and claim a hotspot adapter was used
+//! without checking. If the selected VPN adapter has no connection profile, that is an error —
+//! not a quiet fallback to whatever Windows considers the internet.
 
 use windows::core::{init_mta, HSTRING};
-use windows::Networking::Connectivity::{ConnectionProfile, NetworkInformation};
+use windows::Networking::Connectivity::{ConnectionProfile, NetworkAdapter, NetworkInformation};
 use windows::Networking::NetworkOperators::{
     NetworkOperatorTetheringAccessPointConfiguration, NetworkOperatorTetheringManager,
     TetheringOperationalState, TetheringOperationStatus, TetheringWiFiBand,
 };
 use windows::Foundation::Collections::IVectorView;
+
+use super::net;
+
+#[derive(Clone, Debug, Default)]
+pub struct Started {
+    pub ssid: String,
+    /// Adapter the caller asked for, by display name (empty when Auto).
+    pub requested_adapter: String,
+    /// Adapter actually holding the hotspot gateway, observed after start.
+    pub actual_adapter: String,
+    pub matches_request: bool,
+}
 
 fn profiles() -> Vec<ConnectionProfile> {
     let mut out = Vec::new();
@@ -23,64 +36,101 @@ fn profiles() -> Vec<ConnectionProfile> {
             }
         }
     }
-    if let Ok(internet) = NetworkInformation::GetInternetConnectionProfile() {
-        out.push(internet);
-    }
     out
 }
 
-/// Manager for a named profile when one matches, else whichever profile has internet.
-pub fn manager(preferred: &str) -> Result<NetworkOperatorTetheringManager, String> {
-    init_mta().map_err(|e| format!("WinRT init failed: {e}"))?;
-
-    let all = profiles();
-    let chosen = all
-        .iter()
-        .find(|p| {
-            p.ProfileName()
-                .map(|name| name.to_string_lossy() == preferred)
-                .unwrap_or(false)
-        })
-        .or_else(|| all.last())
-        .cloned()
-        .ok_or_else(|| "No connection profile available".to_string())?;
-
-    NetworkOperatorTetheringManager::CreateFromConnectionProfile(&chosen)
-        .map_err(|e| format!("Could not open the tethering manager: {e}"))
+fn adapter_id(profile: &ConnectionProfile) -> Option<String> {
+    profile
+        .NetworkAdapter()
+        .ok()
+        .and_then(|adapter| adapter.NetworkAdapterId().ok())
+        .map(|guid| net::guid_string(&guid))
 }
 
-pub fn is_on(preferred: &str) -> bool {
-    match manager(preferred) {
-        Ok(m) => matches!(
-            m.TetheringOperationalState(),
-            Ok(TetheringOperationalState::On)
-        ),
-        Err(_) => false,
+/// `(profile name, adapter GUID)` for every connection profile — used by `--diagnose`.
+pub fn profile_report() -> Vec<(String, String)> {
+    let _ = init_mta();
+    profiles()
+        .into_iter()
+        .map(|profile| {
+            let name = profile
+                .ProfileName()
+                .map(|value| value.to_string_lossy())
+                .unwrap_or_default();
+            (name, adapter_id(&profile).unwrap_or_default())
+        })
+        .collect()
+}
+
+/// The profile bound to `adapter_guid`, or `NoProfileForAdapter`.
+pub fn resolve_profile(adapter_guid: &str) -> Result<ConnectionProfile, String> {
+    let wanted = net::normalise_guid(adapter_guid);
+    for profile in profiles() {
+        if adapter_id(&profile).as_deref() == Some(wanted.as_str()) {
+            return Ok(profile);
+        }
+    }
+    Err(format!(
+        "NoProfileForAdapter: adapter {adapter_guid} has no connection profile (is the VPN connected?)"
+    ))
+}
+
+/// The WinRT adapter for `adapter_guid`, when one is discoverable through a profile.
+pub fn resolve_target(adapter_guid: &str) -> Option<NetworkAdapter> {
+    let wanted = net::normalise_guid(adapter_guid);
+    for profile in profiles() {
+        if adapter_id(&profile).as_deref() == Some(wanted.as_str()) {
+            return profile.NetworkAdapter().ok();
+        }
+    }
+    None
+}
+
+fn band(value: &str) -> TetheringWiFiBand {
+    match value {
+        "2.4" => TetheringWiFiBand::TwoPointFourGigahertz,
+        "5" => TetheringWiFiBand::FiveGigahertz,
+        _ => TetheringWiFiBand::Auto,
     }
 }
 
-pub fn client_count(preferred: &str) -> u32 {
-    manager(preferred)
-        .and_then(|m| m.ClientCount().map_err(|e| e.to_string()))
-        .unwrap_or(0)
-}
+/// Start tethering.
+///
+/// `source_guid` — the VPN adapter to share. `None` means "use the internet profile" (proxy mode).
+/// `hotspot_guid` — the adapter to broadcast on. `None` means Auto.
+pub fn start(
+    source_guid: Option<&str>,
+    hotspot_guid: Option<&str>,
+    ssid: &str,
+    passphrase: &str,
+    band_value: &str,
+) -> Result<Started, String> {
+    init_mta().map_err(|e| format!("WinRT init failed: {e}"))?;
 
-pub fn current_ssid(preferred: &str) -> Option<String> {
-    let manager = manager(preferred).ok()?;
-    let config = manager.GetCurrentAccessPointConfiguration().ok()?;
-    config.Ssid().ok().map(|s| s.to_string_lossy())
-}
+    let profile = match source_guid {
+        Some(guid) if !guid.is_empty() => resolve_profile(guid)?,
+        _ => NetworkInformation::GetInternetConnectionProfile()
+            .map_err(|e| format!("NoInternetProfile: {e}"))?,
+    };
 
-/// Configure the access point, then start it. Windows still applies the configuration when
-/// the operation reports a failure, so the SSID is read back instead of trusted.
-pub fn start(preferred: &str, ssid: &str, passphrase: &str) -> Result<String, String> {
-    let manager = manager(preferred)?;
+    let requested_adapter = hotspot_guid
+        .and_then(|guid| net::find(guid).map(|adapter| adapter.name))
+        .unwrap_or_default();
+
+    let target = hotspot_guid.and_then(resolve_target);
+    let manager = match &target {
+        Some(adapter) => NetworkOperatorTetheringManager::CreateFromConnectionProfileWithTargetAdapter(
+            &profile, adapter,
+        ),
+        None => NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile),
+    }
+    .map_err(|e| format!("TetheringManager: {e}"))?;
 
     let config = NetworkOperatorTetheringAccessPointConfiguration::new()
-        .map_err(|e| format!("Could not build the hotspot configuration: {e}"))?;
+        .map_err(|e| format!("ConfigureRejected: {e}"))?;
     let _ = config.SetSsid(&HSTRING::from(ssid));
     let _ = config.SetPassphrase(&HSTRING::from(passphrase));
-    let _ = config.SetBand(TetheringWiFiBand::TwoPointFourGigahertz);
+    let _ = config.SetBand(band(band_value));
 
     if let Ok(action) = manager.ConfigureAccessPointAsync(&config) {
         let _ = action.join();
@@ -90,39 +140,127 @@ pub fn start(preferred: &str, ssid: &str, passphrase: &str) -> Result<String, St
         manager.TetheringOperationalState(),
         Ok(TetheringOperationalState::On)
     ) {
-        let op = manager
+        let operation = manager
             .StartTetheringAsync()
-            .map_err(|e| format!("StartTethering call failed: {e}"))?;
-        let result = op
+            .map_err(|e| format!("StartRejected: {e}"))?;
+        let result = operation
             .join()
-            .map_err(|e| format!("StartTethering failed: {e}"))?;
+            .map_err(|e| format!("StartRejected: {e}"))?;
         let status = result
             .Status()
-            .map_err(|e| format!("StartTethering returned no status: {e}"))?;
+            .map_err(|e| format!("StartRejected: {e}"))?;
         if status != TetheringOperationStatus::Success {
-            return Err(format!("Windows refused to start the hotspot: {status:?}"));
+            return Err(format!("StartRejected: Windows returned {status:?}"));
         }
     }
 
-    let actual = current_ssid(preferred).unwrap_or_else(|| ssid.to_string());
-    Ok(actual)
+    // Read everything back: the app reports observed state, never assumptions.
+    let applied_ssid = manager
+        .GetCurrentAccessPointConfiguration()
+        .ok()
+        .and_then(|config| config.Ssid().ok())
+        .map(|value| value.to_string_lossy())
+        .unwrap_or_else(|| ssid.to_string());
+
+    // The AP interface only receives 192.168.137.1 a moment after the operation reports
+    // success. Do not stall start waiting for it - the app fills this in as it appears.
+    let actual_adapter = net::hotspot_adapter()
+        .map(|adapter| adapter.name)
+        .unwrap_or_default();
+
+    // Auto (no request) always "matches"; otherwise compare the observed adapter to the request.
+    let matches_request = match hotspot_guid {
+        None => true,
+        Some(guid) if guid.is_empty() => true,
+        _ => !actual_adapter.is_empty()
+            && requested_adapter.eq_ignore_ascii_case(&actual_adapter),
+    };
+
+    Ok(Started {
+        ssid: applied_ssid,
+        requested_adapter,
+        actual_adapter,
+        matches_request,
+    })
 }
 
-pub fn stop(preferred: &str) -> Result<(), String> {
-    let manager = manager(preferred)?;
-    if !matches!(
-        manager.TetheringOperationalState(),
-        Ok(TetheringOperationalState::On)
-    ) {
+pub fn stop() -> Result<(), String> {
+    init_mta().map_err(|e| format!("WinRT init failed: {e}"))?;
+
+    let mut tried = 0;
+    let mut profiles = profiles();
+    if let Ok(internet) = NetworkInformation::GetInternetConnectionProfile() {
+        profiles.push(internet);
+    }
+
+    for profile in profiles {
+        let Ok(manager) = NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile)
+        else {
+            continue;
+        };
+        if matches!(
+            manager.TetheringOperationalState(),
+            Ok(TetheringOperationalState::On)
+        ) {
+            tried += 1;
+            if let Ok(operation) = manager.StopTetheringAsync() {
+                let _ = operation.join();
+            }
+        }
+    }
+
+    if tried == 0 {
         return Ok(());
     }
-    let op = manager
-        .StopTetheringAsync()
-        .map_err(|e| format!("StopTethering call failed: {e}"))?;
-    let result = op.join().map_err(|e| format!("StopTethering failed: {e}"))?;
-    let status = result.Status().map_err(|e| e.to_string())?;
-    if status != TetheringOperationStatus::Success {
-        return Err(format!("Windows refused to stop the hotspot: {status:?}"));
+
+    // Verify rather than trust the call.
+    for profile in profiles_after_stop() {
+        if let Ok(manager) = NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile) {
+            if matches!(
+                manager.TetheringOperationalState(),
+                Ok(TetheringOperationalState::On)
+            ) {
+                return Err("StopRejected: tethering is still on".into());
+            }
+        }
     }
     Ok(())
+}
+
+fn profiles_after_stop() -> Vec<ConnectionProfile> {
+    let mut list = profiles();
+    if let Ok(internet) = NetworkInformation::GetInternetConnectionProfile() {
+        list.push(internet);
+    }
+    list
+}
+
+pub fn is_on() -> bool {
+    let _ = init_mta();
+    let mut profiles = profiles();
+    if let Ok(internet) = NetworkInformation::GetInternetConnectionProfile() {
+        profiles.push(internet);
+    }
+    profiles.into_iter().any(|profile| {
+        NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile)
+            .map(|manager| matches!(manager.TetheringOperationalState(), Ok(TetheringOperationalState::On)))
+            .unwrap_or(false)
+    })
+}
+
+pub fn client_count() -> u32 {
+    let _ = init_mta();
+    let mut profiles = profiles();
+    if let Ok(internet) = NetworkInformation::GetInternetConnectionProfile() {
+        profiles.push(internet);
+    }
+    profiles
+        .into_iter()
+        .filter_map(|profile| {
+            NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile)
+                .ok()
+                .and_then(|manager| manager.ClientCount().ok())
+        })
+        .max()
+        .unwrap_or(0)
 }

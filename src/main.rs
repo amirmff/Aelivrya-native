@@ -10,22 +10,35 @@ mod theme;
 mod ui;
 
 fn main() -> eframe::Result {
-    if std::env::args().any(|arg| arg == "--probe") {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "--probe") {
         probe();
         return Ok(());
     }
-
-    if std::env::args().any(|arg| arg == "--check-update") {
+    if args.iter().any(|arg| arg == "--diagnose") {
+        diagnose();
+        return Ok(());
+    }
+    if args.iter().any(|arg| arg == "--stop") {
+        match crate::core::tethering::stop() {
+            Ok(()) => println!("hotspot stopped"),
+            Err(message) => println!("stop failed: {message}"),
+        }
+        return Ok(());
+    }
+    if args.iter().any(|arg| arg == "--start") {
+        start_from_config();
+        return Ok(());
+    }
+    if args.iter().any(|arg| arg == "--check-update") {
         check_update();
         return Ok(());
     }
-
-    if std::env::args().any(|arg| arg == "--download-update") {
+    if args.iter().any(|arg| arg == "--download-update") {
         download_update();
         return Ok(());
     }
-
-    if std::env::args().any(|arg| arg == "--install-test") {
+    if args.iter().any(|arg| arg == "--install-test") {
         install_test();
         return Ok(());
     }
@@ -46,7 +59,59 @@ fn main() -> eframe::Result {
     )
 }
 
-/// `--probe`: exercise the native calls and print timings without opening a window.
+/// `--start`: run the same resolution and start path the UI uses, from `config.json`.
+fn start_from_config() {
+    use std::time::Instant;
+
+    let cfg = crate::core::config::Config::load();
+    println!("source mode: {:?}", cfg.source_mode());
+    println!("source guid: {:?}", cfg.source_adapter_guid);
+    println!("hotspot guid: {:?}", cfg.hotspot_adapter_guid);
+
+    let hot = if cfg.hotspot_adapter_guid.is_empty() {
+        None
+    } else {
+        Some(cfg.hotspot_adapter_guid.as_str())
+    };
+    let started = Instant::now();
+    let result = if cfg.source_mode() == crate::core::config::SourceMode::Proxy {
+        crate::core::tethering::start(
+            None,
+            hot,
+            &cfg.hotspot_ssid,
+            &cfg.hotspot_password,
+            &cfg.hotspot_band,
+        )
+    } else {
+        crate::core::tethering::start(
+            Some(cfg.source_adapter_guid.as_str()),
+            hot,
+            &cfg.hotspot_ssid,
+            &cfg.hotspot_password,
+            &cfg.hotspot_band,
+        )
+    };
+
+    match result {
+        Ok(outcome) => {
+            println!("started in {} ms", started.elapsed().as_millis());
+            println!("ssid: {}", outcome.ssid);
+            println!(
+                "hotspot adapter: '{}' (requested '{}', match: {})",
+                outcome.actual_adapter,
+                if outcome.requested_adapter.is_empty() {
+                    "Auto"
+                } else {
+                    &outcome.requested_adapter
+                },
+                outcome.matches_request
+            );
+        }
+        Err(message) => println!("start failed: {message}"),
+    }
+}
+
+/// `--probe`: the short version — adapters, hotspot state, clients, capabilities.
 fn probe() {
     use std::time::Instant;
 
@@ -59,9 +124,9 @@ fn probe() {
     let t = Instant::now();
     let adapters = crate::core::net::adapters();
     println!("adapters: {}  ({} ms)", adapters.len(), t.elapsed().as_millis());
-    for adapter in adapters.iter().take(8) {
+    for adapter in adapters.iter().take(10) {
         println!(
-            "   {:<10} {:<22} {:<15} {}",
+            "   {:<9} {:<26} {:<15} {}",
             adapter.kind.label(),
             adapter.name,
             adapter.ipv4.clone().unwrap_or_else(|| "-".into()),
@@ -69,33 +134,69 @@ fn probe() {
         );
     }
 
+    let t = Instant::now();
+    let on = crate::core::tethering::is_on();
+    println!("hotspot on: {on}  ({} ms)", t.elapsed().as_millis());
+    println!("tethering clients: {}", crate::core::tethering::client_count());
+
     let caps = crate::core::ics::capabilities();
     println!(
         "HNetCfg: available={} sharing_installed={} ({})",
         caps.available, caps.sharing_installed, caps.detail
     );
+}
 
-    let t = Instant::now();
-    let on = crate::core::tethering::is_on("");
-    println!("hotspot on: {on}  ({} ms)", t.elapsed().as_millis());
+/// `--diagnose`: everything the resolution logic looks at, so a failure can be explained.
+fn diagnose() {
+    use std::time::Instant;
 
-    if let Some(ssid) = crate::core::tethering::current_ssid("") {
-        println!("hotspot ssid: {ssid}");
+    println!("Aelivrya {} — diagnostics", env!("CARGO_PKG_VERSION"));
+    println!("elevated: {}", crate::core::net::is_elevated());
+
+    println!("\nadapters (guid · kind · state · ipv4):");
+    for adapter in crate::core::net::adapters() {
+        println!(
+            "  {:<28} {:<9} {:<5} {:<15} {}",
+            adapter.guid,
+            adapter.kind.label(),
+            if adapter.up { "up" } else { "down" },
+            adapter.ipv4.clone().unwrap_or_else(|| "-".into()),
+            adapter.name
+        );
     }
 
-    let t = Instant::now();
-    let clients = crate::core::tethering::client_count("");
-    println!("tethering clients: {clients}  ({} ms)", t.elapsed().as_millis());
+    println!("\nWinRT connection profiles (name · adapter guid):");
+    let profiles = crate::core::tethering::profile_report();
+    if profiles.is_empty() {
+        println!("  (none)");
+    }
+    for (name, guid) in profiles {
+        println!("  {:<28} {}", guid, name);
+    }
 
-    let t = Instant::now();
-    let neighbours = crate::core::net::clients("192.168.137.");
+    println!("\ntethering:");
+    println!("  on: {}", crate::core::tethering::is_on());
+    println!("  clients: {}", crate::core::tethering::client_count());
+    if let Some(hotspot) = crate::core::net::hotspot_adapter() {
+        println!("  gateway adapter: {} ({})", hotspot.name, hotspot.guid);
+    }
+
+    println!("\nICS:");
+    let caps = crate::core::ics::capabilities();
     println!(
-        "hotspot neighbours: {}  ({} ms)",
-        neighbours.len(),
-        t.elapsed().as_millis()
+        "  available={} sharing_installed={} {}",
+        caps.available, caps.sharing_installed, caps.detail
     );
-    for client in neighbours.iter().take(8) {
-        println!("   {}  {}", client.ip, client.mac);
+
+    println!("\nrelay bind test:");
+    let started = Instant::now();
+    match crate::core::relay::Relay::start(0) {
+        Ok(relay) => println!(
+            "  ok on ephemeral port {} ({} ms)",
+            relay.port(),
+            started.elapsed().as_millis()
+        ),
+        Err(message) => println!("  failed: {message}"),
     }
 }
 
@@ -104,7 +205,6 @@ fn check_update() {
     use std::time::Instant;
 
     let started = Instant::now();
-    // Pretend to be an older build so a real release shows up in the output.
     match crate::core::update::check_result("0.0.0") {
         Ok(Some(release)) => {
             println!("release: {}", release.version);
@@ -112,7 +212,6 @@ fn check_update() {
             println!("asset:   {}", release.asset_url);
             println!("size:    {} bytes", release.size);
             println!("digest:  {}", release.digest);
-            println!("page:    {}", release.page);
             println!("notes:   {} chars", release.notes.len());
         }
         Ok(None) => println!("no newer release"),
@@ -135,9 +234,8 @@ fn download_update() {
         Ok(path) => {
             let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             println!("downloaded: {} ({} bytes)", path.display(), size);
-            println!("expected:   {} bytes", release.size);
             match crate::core::update::verify(&path, &release.digest) {
-                Ok(true) => println!("digest:     OK ({})", release.digest),
+                Ok(true) => println!("digest:     OK"),
                 Ok(false) => println!("digest:     MISMATCH"),
                 Err(message) => println!("digest:     error {message}"),
             }
@@ -147,7 +245,7 @@ fn download_update() {
     }
 }
 
-/// `--install-test`: exercise the swap helper against a sandbox file instead of this exe.
+/// `--install-test`: exercise the swap helper against a sandbox file.
 fn install_test() {
     let dir = std::env::temp_dir().join("aelivrya-install-test");
     let _ = std::fs::create_dir_all(&dir);
@@ -156,7 +254,10 @@ fn install_test() {
     std::fs::write(&new_exe, b"NEW-BUILD").unwrap();
     std::fs::write(&target, b"OLD-BUILD").unwrap();
 
-    println!("before: {}", String::from_utf8_lossy(&std::fs::read(&target).unwrap()));
+    println!(
+        "before: {}",
+        String::from_utf8_lossy(&std::fs::read(&target).unwrap())
+    );
     match crate::core::update::install(&new_exe, &target) {
         Ok(()) => println!("helper spawned; this process now exits so it can swap"),
         Err(message) => println!("install failed: {message}"),

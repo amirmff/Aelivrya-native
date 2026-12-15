@@ -13,44 +13,64 @@ start.
 
 ![Aelivrya Native](docs/screenshot.png)
 
+## How it works
+
+Two choices, then Start — the full reasoning is in [docs/DESIGN.md](docs/DESIGN.md).
+
+| | |
+|---|---|
+| **Source** | a **VPN adapter** (its own connection profile is shared) or a **proxy** `host:port` |
+| **Sink** | the **Wi-Fi adapter that broadcasts** the hotspot (`Auto` lets Windows choose) |
+
+The app resolves the source to a real `ConnectionProfile` by interface GUID and **fails** if there
+isn't one — it never silently shares a different connection. After starting it reports the adapter
+that *actually* holds `192.168.137.1`, not the one you asked for.
+
 ## What works
 
 | Area | State |
 |---|---|
-| Instrument shell — custom chrome, rail, dial, telemetry, form, log | working |
-| Adapter enumeration | native, via `GetAdaptersAddresses` |
-| Hotspot client discovery | native, via `GetIpNetTable` |
-| Elevation check | native, via the process token |
-| Config load/save | working (`config.json` beside the exe) |
-| Start / stop sharing | native, via WinRT NetworkOperatorTetheringManager |
-| Hotspot state + client count | native, via the tethering manager |
-| Devices window | live list, per-device **Ban/Allow**, device limit, whitelist mode, Apply, Clear blocks |
-| Enforcement | native INetFwPolicy2 COM rules (Aelivrya Block <ip>), re-evaluated every 3 s |
-| Single-exe packaging | 3.19 MB exe: UAC manifest, DPI awareness, icon, version resource |
+| Instrument shell — chrome, rail, dial, source/sink form, telemetry, log | working |
+| Adapter enumeration (GUID identity, kind, state, IPv4) | native, `GetAdaptersAddresses` |
+| Source resolution (adapter → connection profile) | native, WinRT, exact match or error |
+| Hotspot control | native, `NetworkOperatorTetheringManager` |
+| Hotspot adapter observation | native — reads the interface holding `192.168.137.1` |
+| Hotspot client discovery | native, `GetIpNetTable` |
+| Device access control | native `INetFwPolicy2` rules; limit, whitelist, ban |
+| Proxy relay | HTTP/CONNECT relay + scoped firewall rule |
+| Config + logs | `config.json` (GUIDs) + `logs\aelivrya_<ts>.log` |
+| Updates | GitHub check, SHA-256 verification, self-replace |
+| Diagnostics | `--diagnose` CLI and an in-app panel |
+| Single exe | UAC manifest, DPI awareness, icon, version resource |
 
 ## Architecture
 
 ```
 src/
-├── main.rs            window creation, viewport options
-├── app.rs             state, frame loop, actions
+├── main.rs            window creation, CLI (--diagnose/--start/--stop/--probe/…)
+├── app.rs             state machine, actions, wiring
 ├── theme.rs           palette, typography, widget styling
-├── ui.rs              chrome, rail, dial, form, log, devices window
+├── ui.rs              chrome, rail, dial, source/sink form, telemetry, windows
 └── core/
-    ├── net.rs         adapters, clients, elevation (IP Helper / token)
-    ├── sharing.rs     ShareState + sharing orchestration
-    ├── config.rs      serde settings
-    └── logging.rs     in-memory ring the UI renders
+    ├── net.rs         adapters (GUID), clients, elevation
+    ├── tethering.rs   profile/adapter resolution, configure, start, stop, observe
+    ├── sharing.rs     orchestration + state machine
+    ├── relay.rs       HTTP/CONNECT relay for proxy mode
+    ├── access.rs      device policy → firewall rules
+    ├── config.rs      persisted model (GUIDs, never names)
+    ├── logging.rs     ring buffer + session file
+    ├── update.rs      release check, SHA-256, self-replace
+    ├── ics.rs         HNetCfg capability probe
+    └── sha256.rs      digest (FIPS-tested)
 ```
 
 Deliberate choices:
 
-- **Dependencies are pinned** (`eframe`/`egui` 0.29). Newer egui releases changed the app trait and
-  context API mid-port; pinning keeps the build reproducible.
-- **The UI never blocks.** Sharing runs on a worker thread and reports through shared state.
-- **Drawing over widgets.** The dial, rail, mark and hairlines are painted with egui primitives:
-  the glow is a vertex-coloured triangle fan, the arch is a polyline. No textures, no bitmaps, so
-  everything is sharp at any scale.
+- **Identity is the interface GUID**, never the display name — names are localised and change.
+- **No silent fallbacks.** A source that cannot be resolved is an error with a reason.
+- **Observed, not assumed.** Every step is read back; telemetry shows what the OS reports.
+- **Dependencies are pinned** (`eframe`/`egui` 0.29) so the build stays reproducible.
+- **The UI never blocks.** Sharing runs on a worker thread.
 
 ## Measured
 

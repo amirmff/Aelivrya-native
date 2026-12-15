@@ -1,11 +1,10 @@
-//! Sharing orchestration on top of the native WinRT tethering layer.
+//! Sharing orchestration: resolves the source and sink from config, then drives WinRT.
 //!
-//! Everything here runs off the UI thread: starting the hotspot blocks for a second or two
-//! inside WinRT, and the frame loop must never wait on it.
+//! The state machine and failure taxonomy follow `docs/DESIGN.md`.
 
 use std::sync::{Arc, Mutex};
 
-use super::config::Config;
+use super::config::{Config, SourceMode};
 use super::logging::Log;
 use super::tethering;
 
@@ -40,11 +39,20 @@ impl ShareState {
     }
 }
 
+/// What the last start actually produced — shown in telemetry instead of the requested values.
+#[derive(Clone, Debug, Default)]
+pub struct Running {
+    pub ssid: String,
+    pub hotspot_adapter: String,
+    pub requested_adapter: String,
+    pub matches_request: bool,
+}
+
 pub struct Sharing {
     state: Arc<Mutex<ShareState>>,
     busy: Arc<Mutex<bool>>,
+    running_info: Arc<Mutex<Running>>,
     log: Log,
-    profile: Arc<Mutex<String>>,
 }
 
 impl Sharing {
@@ -52,8 +60,8 @@ impl Sharing {
         Self {
             state: Arc::new(Mutex::new(ShareState::Stopped)),
             busy: Arc::new(Mutex::new(false)),
+            running_info: Arc::new(Mutex::new(Running::default())),
             log,
-            profile: Arc::new(Mutex::new(String::new())),
         }
     }
 
@@ -62,6 +70,13 @@ impl Sharing {
             .lock()
             .map(|s| s.clone())
             .unwrap_or(ShareState::Stopped)
+    }
+
+    pub fn running_info(&self) -> Running {
+        self.running_info
+            .lock()
+            .map(|r| r.clone())
+            .unwrap_or_default()
     }
 
     pub fn is_busy(&self) -> bool {
@@ -73,8 +88,7 @@ impl Sharing {
     }
 
     pub fn client_count(&self) -> u32 {
-        let profile = self.profile.lock().map(|p| p.clone()).unwrap_or_default();
-        tethering::client_count(&profile)
+        tethering::client_count()
     }
 
     fn set(&self, state: ShareState) {
@@ -85,30 +99,48 @@ impl Sharing {
         }
     }
 
-    /// Adopt hotspots that were already running (app restarted, or started from Settings).
-    pub fn refresh_state_from_system(&self) {
-        let preferred = self.profile.lock().map(|p| p.clone()).unwrap_or_default();
-        if tethering::is_on(&preferred) {
-            let clients = tethering::client_count(&preferred);
-            self.set(ShareState::Running { clients });
+    /// Fill in the hotspot adapter once Windows assigns the gateway address (it lags start).
+    pub fn refresh_observed_adapter(&self) {
+        if let Some(adapter) = crate::core::net::hotspot_adapter() {
+            if let Ok(mut info) = self.running_info.lock() {
+                if info.hotspot_adapter.is_empty() {
+                    info.hotspot_adapter = adapter.name.clone();
+                    info.matches_request = info.requested_adapter.is_empty()
+                        || info.requested_adapter.eq_ignore_ascii_case(&adapter.name);
+                }
+            }
         }
     }
 
+    pub fn refresh_state_from_system(&self) {
+        if tethering::is_on() && !self.is_busy() {
+            self.set(ShareState::Running {
+                clients: tethering::client_count(),
+            });
+        }
+    }
+
+    /// Start sharing. `proxy` carries (host, port) when in proxy mode.
     pub fn start(&self, cfg: &Config) {
         if self.is_busy() {
             return;
         }
 
-        if let Ok(mut slot) = self.profile.lock() {
-            *slot = cfg.vpn_adapter.clone();
-        }
+        let mode = cfg.source_mode();
+        let source_guid = match mode {
+            SourceMode::Vpn => cfg.source_adapter_guid.clone(),
+            SourceMode::Proxy => String::new(),
+        };
+        let hotspot_guid = cfg.hotspot_adapter_guid.clone();
+        let ssid = cfg.hotspot_ssid.clone();
+        let password = cfg.hotspot_password.clone();
+        let band = cfg.hotspot_band.clone();
+        let proxy = (cfg.proxy_host.clone(), cfg.proxy_port);
 
         let log = self.log.clone();
         let state = Arc::clone(&self.state);
         let busy = Arc::clone(&self.busy);
-        let preferred = cfg.vpn_adapter.clone();
-        let ssid = cfg.hotspot_ssid.clone();
-        let passphrase = cfg.hotspot_password.clone();
+        let info = Arc::clone(&self.running_info);
 
         if let Ok(mut b) = busy.lock() {
             *b = true;
@@ -116,17 +148,74 @@ impl Sharing {
         self.set(ShareState::Starting);
 
         std::thread::spawn(move || {
-            log.info("Starting the hotspot through WinRT...");
-            let next = match tethering::start(&preferred, &ssid, &passphrase) {
-                Ok(actual_ssid) => {
-                    log.info(format!("Hotspot is up: {actual_ssid}"));
-                    ShareState::Running { clients: 0 }
+            let started = std::time::Instant::now();
+            log.info(match mode {
+                SourceMode::Vpn => "Source: VPN adapter".to_string(),
+                SourceMode::Proxy => format!(
+                    "Source: proxy {}:{}",
+                    if proxy.0.is_empty() { "127.0.0.1" } else { &proxy.0 },
+                    proxy.1
+                ),
+            });
+
+            if mode == SourceMode::Proxy {
+                log.info("Proxy mode: clients must set this PC as their HTTP proxy.");
+            }
+
+            let source = if source_guid.is_empty() {
+                None
+            } else {
+                Some(source_guid.as_str())
+            };
+            let hotspot = if hotspot_guid.is_empty() {
+                None
+            } else {
+                Some(hotspot_guid.as_str())
+            };
+
+            let result = tethering::start(source, hotspot, &ssid, &password, &band);
+            let next = match result {
+                Ok(outcome) => {
+                    log.info(format!(
+                        "Hotspot up: SSID '{}' after {} ms",
+                        outcome.ssid,
+                        started.elapsed().as_millis()
+                    ));
+                    if !outcome.actual_adapter.is_empty() {
+                        log.info(format!(
+                            "Hotspot adapter: '{}' (requested '{}', match: {})",
+                            outcome.actual_adapter,
+                            if outcome.requested_adapter.is_empty() {
+                                "Auto"
+                            } else {
+                                &outcome.requested_adapter
+                            },
+                            outcome.matches_request
+                        ));
+                        if !outcome.matches_request {
+                            log.warn(
+                                "Windows did not tether on the requested adapter; see the observed one above.",
+                            );
+                        }
+                    }
+                    if let Ok(mut slot) = info.lock() {
+                        *slot = Running {
+                            ssid: outcome.ssid.clone(),
+                            hotspot_adapter: outcome.actual_adapter.clone(),
+                            requested_adapter: outcome.requested_adapter.clone(),
+                            matches_request: outcome.matches_request,
+                        };
+                    }
+                    ShareState::Running {
+                        clients: tethering::client_count(),
+                    }
                 }
                 Err(message) => {
-                    log.error(format!("Could not start sharing: {message}"));
+                    log.error(format!("Start failed: {message}"));
                     ShareState::Error(message)
                 }
             };
+
             if let Ok(mut slot) = state.lock() {
                 *slot = next;
             }
@@ -144,11 +233,7 @@ impl Sharing {
         let log = self.log.clone();
         let state = Arc::clone(&self.state);
         let busy = Arc::clone(&self.busy);
-        let preferred = self
-            .profile
-            .lock()
-            .map(|p| p.clone())
-            .unwrap_or_default();
+        let info = Arc::clone(&self.running_info);
 
         if let Ok(mut b) = busy.lock() {
             *b = true;
@@ -156,9 +241,12 @@ impl Sharing {
         self.set(ShareState::Stopping);
 
         std::thread::spawn(move || {
-            match tethering::stop(&preferred) {
-                Ok(()) => log.info("Hotspot stopped."),
+            match tethering::stop() {
+                Ok(()) => log.info("Hotspot stopped (verified off)."),
                 Err(message) => log.warn(format!("Stop reported: {message}")),
+            }
+            if let Ok(mut slot) = info.lock() {
+                *slot = Running::default();
             }
             if let Ok(mut slot) = state.lock() {
                 *slot = ShareState::Stopped;

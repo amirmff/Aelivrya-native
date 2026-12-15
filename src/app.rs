@@ -1,45 +1,15 @@
-//! Application state and the frame loop. UI drawing lives in `ui.rs`.
+//! Application state, actions and the frame loop. Drawing lives in `ui.rs`.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::core::access::{self, Policy};
-use crate::core::config::Config;
+use crate::core::config::{Config, SourceMode};
 use crate::core::logging::Log;
 use crate::core::net::{self, Adapter, Client};
 use crate::core::relay::Relay;
 use crate::core::sharing::{ShareState, Sharing};
 use crate::core::update::{self, Release};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Vpn,
-    Proxy,
-}
-
-impl Mode {
-    pub fn from_config(value: &str) -> Self {
-        if value == "system_proxy" {
-            Self::Proxy
-        } else {
-            Self::Vpn
-        }
-    }
-
-    pub fn to_config(self) -> &'static str {
-        match self {
-            Self::Vpn => "vpn_adapter",
-            Self::Proxy => "system_proxy",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Vpn => "VPN",
-            Self::Proxy => "PROXY",
-        }
-    }
-}
 
 #[derive(Default)]
 pub struct UpdateProgress {
@@ -50,26 +20,26 @@ pub struct UpdateProgress {
 
 pub struct App {
     pub cfg: Config,
-    pub mode: Mode,
     pub adapters: Vec<Adapter>,
     pub clients: Vec<Client>,
     pub log: Log,
     pub sharing: Sharing,
     pub devices_open: bool,
     pub log_open: bool,
+    pub diagnostics_open: bool,
     pub elevated: bool,
     pub alert: Option<String>,
+    pub limit_text: String,
+    pub blocked_ips: Vec<String>,
     pub relay: Option<Relay>,
     pub update: Option<Release>,
     pub update_status: Option<String>,
     pub update_dialog: bool,
     pub update_busy: bool,
+    enforce_note: bool,
     should_exit: bool,
     incoming_update: Arc<Mutex<Option<Release>>>,
     progress: Arc<Mutex<UpdateProgress>>,
-    pub limit_text: String,
-    pub blocked_ips: Vec<String>,
-    enforce_note: bool,
     last_adapters: Instant,
     last_clients: Instant,
     last_enforce: Instant,
@@ -81,7 +51,6 @@ impl App {
         crate::theme::install_style(&cc.egui_ctx);
 
         let cfg = Config::load();
-        let mode = Mode::from_config(&cfg.sharing_mode);
         let log = Log::to_disk(800, &crate::core::app_dir());
         log.info(format!("Aelivrya {} (native)", env!("CARGO_PKG_VERSION")));
         if let Some(path) = log.path() {
@@ -109,27 +78,27 @@ impl App {
         log.info(format!("{} network adapters", adapters.len()));
 
         let mut app = Self {
-            mode,
             limit_text: cfg.max_devices.to_string(),
             cfg,
             adapters,
             clients: Vec::new(),
             log,
-            sharing: Sharing::new(Log::new(800)),
+            sharing: Sharing::new(Log::new(400)),
             devices_open: false,
             log_open: false,
+            diagnostics_open: false,
             elevated,
             alert: None,
+            blocked_ips: Vec::new(),
             relay: None,
             update: None,
             update_status: None,
             update_dialog: false,
             update_busy: false,
+            enforce_note: false,
             should_exit: false,
             incoming_update: Arc::new(Mutex::new(None)),
             progress: Arc::new(Mutex::new(UpdateProgress::default())),
-            blocked_ips: Vec::new(),
-            enforce_note: false,
             last_adapters: Instant::now(),
             last_clients: Instant::now(),
             last_enforce: Instant::now(),
@@ -138,36 +107,192 @@ impl App {
         app.autoselect();
         app.start_update_check();
         app.sharing.refresh_state_from_system();
-        if app.sharing.is_running() {
-            app.log.info("A hotspot is already running; adopting it.");
-        }
         app
     }
 
-    /// Pick sensible adapters on first run: the physical uplink and the tunnel.
-    fn autoselect(&mut self) {
-        if self.cfg.vpn_adapter.is_empty()
-            || !self.adapters.iter().any(|a| a.name == self.cfg.vpn_adapter)
+    /// Pick sensible adapters on first run: a tunnel as the source, a Wi-Fi radio as the sink.
+    pub fn autoselect(&mut self) {
+        let has = |list: &[Adapter], guid: &str| list.iter().any(|a| a.guid == guid);
+
+        if self.cfg.source_adapter_guid.is_empty()
+            || !has(&self.adapters, &self.cfg.source_adapter_guid)
         {
-            self.cfg.vpn_adapter = self
+            self.cfg.source_adapter_guid = self
                 .adapters
                 .iter()
                 .find(|a| a.kind == net::AdapterKind::Vpn && a.up)
                 .or_else(|| self.adapters.iter().find(|a| a.up))
-                .map(|a| a.name.clone())
+                .map(|a| a.guid.clone())
                 .unwrap_or_default();
         }
-        if self.cfg.source_adapter.is_empty()
-            || !self.adapters.iter().any(|a| a.name == self.cfg.source_adapter)
+
+        if !self.cfg.hotspot_adapter_guid.is_empty()
+            && !has(&self.adapters, &self.cfg.hotspot_adapter_guid)
         {
-            self.cfg.source_adapter = self
-                .adapters
-                .iter()
-                .find(|a| matches!(a.kind, net::AdapterKind::Wlan | net::AdapterKind::Ethernet) && a.up)
-                .map(|a| a.name.clone())
-                .unwrap_or_default();
+            self.cfg.hotspot_adapter_guid.clear();
         }
     }
+
+    pub fn source_mode(&self) -> SourceMode {
+        self.cfg.source_mode()
+    }
+
+    pub fn source_adapter(&self) -> Option<&Adapter> {
+        self.adapters
+            .iter()
+            .find(|a| a.guid == self.cfg.source_adapter_guid)
+    }
+
+    pub fn hotspot_adapter(&self) -> Option<&Adapter> {
+        self.adapters
+            .iter()
+            .find(|a| a.guid == self.cfg.hotspot_adapter_guid)
+    }
+
+    /// Wi-Fi radios that can host an access point, plus the current choice if it is stale.
+    pub fn wifi_adapters(&self) -> Vec<&Adapter> {
+        self.adapters.iter().filter(|a| a.is_wifi()).collect()
+    }
+
+    pub fn state(&self) -> ShareState {
+        self.sharing.state()
+    }
+
+    pub fn relay_port(&self) -> u16 {
+        self.relay
+            .as_ref()
+            .map(|relay| relay.port())
+            .unwrap_or(self.cfg.relay_port)
+    }
+
+    pub fn start(&mut self) {
+        if self.state() != ShareState::Stopped && !matches!(self.state(), ShareState::Error(_)) {
+            return;
+        }
+        self.alert = None;
+
+        if self.source_mode() == SourceMode::Vpn {
+            match self.source_adapter() {
+                None => {
+                    self.alert = Some("Select a VPN adapter as the source.".into());
+                    return;
+                }
+                Some(adapter) if !adapter.up => {
+                    self.alert = Some(format!("'{}' is down - start the VPN first.", adapter.name));
+                    return;
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(adapter) = self.hotspot_adapter() {
+            if !adapter.is_wifi() {
+                self.alert = Some(format!(
+                    "'{}' is not a Wi-Fi adapter and cannot host the hotspot.",
+                    adapter.name
+                ));
+                return;
+            }
+        }
+
+        if self.source_mode() == SourceMode::Proxy {
+            match Relay::start(self.cfg.relay_port) {
+                Ok(relay) => {
+                    let port = relay.port();
+                    self.log.info(format!(
+                        "Relay listening on 0.0.0.0:{port} (clients: 192.168.137.1:{port})"
+                    ));
+                    self.relay = Some(relay);
+                    match access::allow_relay(port) {
+                        Ok(()) => self.log.debug("Relay firewall rule applied."),
+                        Err(message) => self
+                            .log
+                            .warn(format!("Could not open the relay port: {message}")),
+                    }
+                }
+                Err(message) => {
+                    self.alert = Some(message.clone());
+                    self.log.error(message);
+                    return;
+                }
+            }
+        }
+
+        let _ = self.cfg.save();
+        self.sharing.start(&self.cfg);
+    }
+
+    pub fn stop(&mut self) {
+        self.alert = None;
+        if let Some(mut relay) = self.relay.take() {
+            relay.stop();
+            self.log.info("Relay stopped.");
+        }
+        self.sharing.stop();
+    }
+
+    pub fn save(&mut self) {
+        self.cfg.max_devices = self.limit_text.trim().parse().unwrap_or(0);
+        match self.cfg.save() {
+            Ok(()) => self.log.info("Settings saved."),
+            Err(exc) => self.log.error(format!("Could not save settings: {exc}")),
+        }
+    }
+
+    pub fn tick(&mut self, ctx: &egui::Context) {
+        if self.last_adapters.elapsed() > Duration::from_secs(4) {
+            self.last_adapters = Instant::now();
+            let before = self.adapters.len();
+            self.adapters = net::adapters();
+            if self.adapters.len() != before {
+                self.log.info(format!("{} network adapters", self.adapters.len()));
+            }
+            self.autoselect();
+        }
+
+        if self.sharing.is_running() && self.last_clients.elapsed() > Duration::from_secs(2) {
+            self.last_clients = Instant::now();
+            self.clients = net::clients("192.168.137.");
+            self.sharing.refresh_observed_adapter();
+        } else if !self.sharing.is_running() {
+            self.clients.clear();
+        }
+
+        if self.sharing.is_running() && self.last_enforce.elapsed() > Duration::from_secs(3) {
+            self.last_enforce = Instant::now();
+            self.enforce();
+        }
+
+        if let Ok(mut slot) = self.incoming_update.lock() {
+            if let Some(release) = slot.take() {
+                self.update = Some(release);
+            }
+        }
+
+        if let Ok(guard) = self.progress.lock() {
+            if !guard.text.is_empty() {
+                self.update_status = Some(guard.text.clone());
+            }
+            if guard.finished {
+                if guard.failed {
+                    self.update_busy = false;
+                } else {
+                    self.should_exit = true;
+                }
+            }
+        }
+
+        if self.should_exit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        if !self.sharing.is_busy() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    // ---------------------------------------------------------------- updates
 
     fn start_update_check(&self) {
         let slot = Arc::clone(&self.incoming_update);
@@ -186,7 +311,6 @@ impl App {
         });
     }
 
-    /// Download, verify and schedule the swap; the process exits so the helper can replace it.
     pub fn begin_update(&mut self) {
         let Some(release) = self.update.clone() else {
             return;
@@ -247,6 +371,8 @@ impl App {
         });
     }
 
+    // ----------------------------------------------------------------- access
+
     pub fn policy(&self) -> Policy {
         Policy {
             max_devices: self.limit_text.trim().parse().unwrap_or(0),
@@ -256,12 +382,12 @@ impl App {
         }
     }
 
-    /// Re-evaluate who may stay and push the result into the firewall.
     pub fn enforce(&mut self) {
         if !self.elevated {
             if !self.enforce_note {
                 self.enforce_note = true;
-                self.log.warn("Device controls need administrator rights.");
+                self.log
+                    .warn("Device controls need administrator rights.");
             }
             return;
         }
@@ -315,127 +441,6 @@ impl App {
                 self.log.info("Cleared the Aelivrya firewall rules.");
             }
             Err(message) => self.log.error(format!("Could not clear rules: {message}")),
-        }
-    }
-
-    pub fn state(&self) -> ShareState {
-        self.sharing.state()
-    }
-
-    pub fn tick(&mut self, ctx: &egui::Context) {
-        // Adapters change rarely; clients only matter while sharing.
-        if self.last_adapters.elapsed() > Duration::from_secs(4) {
-            self.last_adapters = Instant::now();
-            let before = self.adapters.len();
-            self.adapters = net::adapters();
-            if self.adapters.len() != before {
-                self.log.info(format!("{} network adapters", self.adapters.len()));
-            }
-            self.autoselect();
-        }
-
-        if self.sharing.is_running() && self.last_clients.elapsed() > Duration::from_secs(2) {
-            self.last_clients = Instant::now();
-            self.clients = net::clients("192.168.137.");
-            if let Some(adapter) = self.adapters.iter().find(|a| a.ipv4.as_deref() == Some("192.168.137.1")) {
-                let _ = adapter;
-            }
-        } else if !self.sharing.is_running() {
-            self.clients.clear();
-        }
-
-        if self.sharing.is_running() && self.last_enforce.elapsed() > Duration::from_secs(3) {
-            self.last_enforce = Instant::now();
-            self.enforce();
-        }
-
-        if let Ok(mut slot) = self.incoming_update.lock() {
-            if let Some(release) = slot.take() {
-                self.update = Some(release);
-            }
-        }
-
-        if let Ok(guard) = self.progress.lock() {
-            if !guard.text.is_empty() {
-                self.update_status = Some(guard.text.clone());
-            }
-            if guard.finished {
-                if guard.failed {
-                    self.update_busy = false;
-                } else {
-                    self.should_exit = true;
-                }
-            }
-        }
-
-        if self.should_exit {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-
-        if !self.sharing.is_busy() {
-            ctx.request_repaint_after(Duration::from_millis(500));
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
-    }
-
-    pub fn start(&mut self) {
-        if self.cfg.vpn_adapter.is_empty() {
-            self.alert = Some("Select the VPN adapter to share first.".into());
-            return;
-        }
-        self.alert = None;
-        self.cfg.sharing_mode = self.mode.to_config().into();
-        let _ = self.cfg.save();
-
-        if self.mode == Mode::Proxy {
-            match Relay::start(self.cfg.relay_port) {
-                Ok(relay) => {
-                    let port = relay.port();
-                    self.log.info(format!(
-                        "Relay listening on 0.0.0.0:{port} (clients: 192.168.137.1:{port})"
-                    ));
-                    self.relay = Some(relay);
-                    match crate::core::access::allow_relay(port) {
-                        Ok(()) => self.log.debug("Relay firewall rule applied."),
-                        Err(message) => self
-                            .log
-                            .warn(format!("Could not open the relay port: {message}")),
-                    }
-                }
-                Err(message) => {
-                    self.alert = Some(message.clone());
-                    self.log.error(message);
-                    return;
-                }
-            }
-        }
-
-        self.sharing.start(&self.cfg);
-    }
-
-    pub fn stop(&mut self) {
-        self.alert = None;
-        if let Some(mut relay) = self.relay.take() {
-            relay.stop();
-            self.log.info("Relay stopped.");
-        }
-        self.sharing.stop();
-    }
-
-    /// Port the relay is listening on, or the configured one when it is not running.
-    pub fn relay_port(&self) -> u16 {
-        self.relay
-            .as_ref()
-            .map(|relay| relay.port())
-            .unwrap_or(self.cfg.relay_port)
-    }
-
-    pub fn save(&mut self) {
-        self.cfg.max_devices = self.limit_text.trim().parse().unwrap_or(0);
-        match self.cfg.save() {
-            Ok(()) => self.log.info("Settings saved."),
-            Err(exc) => self.log.error(format!("Could not save settings: {exc}")),
         }
     }
 }

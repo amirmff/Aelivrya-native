@@ -1,7 +1,7 @@
-//! Native Windows networking: adapter enumeration and hotspot client discovery.
+//! Native Windows networking: adapter enumeration, client discovery, elevation.
 //!
-//! Both use IP Helper directly (`GetAdaptersAddresses`, `GetIpNetTable`) instead of shelling
-//! out, which is what made the Python build take a minute to start.
+//! Adapters are identified by interface **GUID**, never by display name: names are localised,
+//! can collide, and change when a driver is reinstalled.
 
 use std::ffi::c_void;
 
@@ -47,6 +47,8 @@ impl AdapterKind {
 
 #[derive(Clone, Debug)]
 pub struct Adapter {
+    /// Interface GUID, hyphens and braces removed, uppercase.
+    pub guid: String,
     pub name: String,
     pub description: String,
     pub up: bool,
@@ -55,10 +57,45 @@ pub struct Adapter {
 }
 
 impl Adapter {
+    pub fn is_wifi(&self) -> bool {
+        self.kind == AdapterKind::Wlan
+    }
+
     pub fn display(&self) -> String {
         let dot = if self.up { "\u{25cf}" } else { "\u{25cb}" };
-        format!("{dot} {} [{}]", self.name, if self.up { "Up" } else { "Down" })
+        format!(
+            "{dot} {} [{}]",
+            self.name,
+            if self.up { "Up" } else { "Down" }
+        )
     }
+}
+
+/// Canonical form so a WinRT `GUID` and a `GetAdaptersAddresses` name compare equal.
+pub fn normalise_guid(value: &str) -> String {
+    value
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+pub fn guid_string(guid: &windows::core::GUID) -> String {
+    format!(
+        "{:08X}{:04X}{:04X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+        guid.data1,
+        guid.data2,
+        guid.data3,
+        guid.data4[0],
+        guid.data4[1],
+        guid.data4[2],
+        guid.data4[3],
+        guid.data4[4],
+        guid.data4[5],
+        guid.data4[6],
+        guid.data4[7]
+    )
 }
 
 fn wide(ptr: PWSTR) -> String {
@@ -68,7 +105,7 @@ fn wide(ptr: PWSTR) -> String {
     unsafe { ptr.to_string() }.unwrap_or_default()
 }
 
-/// Query every adapter, with its IPv4 address and up/down state.
+/// Every adapter with its GUID, state and IPv4 address.
 pub fn adapters() -> Vec<Adapter> {
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut size: u32 = 16 * 1024;
@@ -118,6 +155,7 @@ pub fn adapters() -> Vec<Adapter> {
         }
 
         out.push(Adapter {
+            guid: normalise_guid(&unsafe { entry.AdapterName.to_string() }.unwrap_or_default()),
             name: wide(entry.FriendlyName),
             description: wide(entry.Description),
             up: entry.OperStatus == IfOperStatusUp,
@@ -130,6 +168,19 @@ pub fn adapters() -> Vec<Adapter> {
 
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
+}
+
+/// Find an adapter by its canonical GUID.
+pub fn find(guid: &str) -> Option<Adapter> {
+    let wanted = normalise_guid(guid);
+    adapters().into_iter().find(|a| a.guid == wanted)
+}
+
+/// The adapter holding the hotspot gateway address, once tethering is up.
+pub fn hotspot_adapter() -> Option<Adapter> {
+    adapters()
+        .into_iter()
+        .find(|a| a.ipv4.as_deref() == Some("192.168.137.1"))
 }
 
 #[derive(Clone, Debug)]
@@ -161,9 +212,8 @@ pub fn clients(subnet_prefix: &str) -> Vec<Client> {
     }
 
     let table = unsafe { &*(buffer.as_ptr() as *const MIB_IPNETTABLE) };
-    let rows = unsafe {
-        std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize)
-    };
+    let rows =
+        unsafe { std::slice::from_raw_parts(table.table.as_ptr(), table.dwNumEntries as usize) };
 
     let mut out = Vec::new();
     for row in rows {
@@ -194,10 +244,12 @@ pub fn clients(subnet_prefix: &str) -> Vec<Client> {
     out
 }
 
-/// True when the process token is elevated — ICS and the hotspot require it.
+/// True when the process token is elevated — firewall and ICS need it.
 pub fn is_elevated() -> bool {
     use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     unsafe {
