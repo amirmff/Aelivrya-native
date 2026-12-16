@@ -1,15 +1,24 @@
 //! HNetCfg — Internet Connection Sharing readiness probe.
 //!
-//! `HNetCfg.HNetShare` is late-bound (IDispatch), so its *properties* can be read by name. Its
-//! collections cannot be walked the same way: `EnumEveryConnection` returns an **IEnumNetConnection**
-//! (whose `Next` yields raw `INetConnection*`), not an `IEnumVARIANT`. Treating it as a variant
-//! enumerator reads the pointer from the wrong offset and faults.
+//! ## What is known (measured on Windows 10, elevated)
 //!
-//! Enabling a share therefore needs the typed interfaces (`INetSharingManager`,
-//! `INetSharingConfiguration`, `INetConnection`) declared as vtables, which is deliberately not
-//! attempted here: a half-correct vtable either crashes or silently mis-shares a machine's
-//! networking. Until that exists, ICS is *reported* (available / installed) and sharing continues
-//! through the WinRT tethering manager, which is verified end to end.
+//! * `HNetCfg.HNetShare` is late-bound, so its properties (`SharingInstalled`) read fine by name.
+//! * `EnumEveryConnection` returns an automation **collection** (`VT_DISPATCH`), not an enumerator.
+//! * That collection exposes `_NewEnum` (DISPID -4) and `Count`.
+//! * `_NewEnum` returns a real **IEnumVARIANT** (`VT_UNKNOWN`); walking it yields one element per
+//!   connection, each a `VT_UNKNOWN` that does **not** support `IDispatch`.
+//! * Calling `INetConnection::GetProperties` (vtable slot 7, per `netcon.h`) on those elements
+//!   returns `RPC_E_WRONG_THREAD` (0x8001010E) on an STA thread and `E_NOINTERFACE` (0x80004002)
+//!   on an MTA thread.
+//!
+//! That last result is the blocker: the connection objects are cross-apartment proxies, so a
+//! correct implementation needs a **dedicated STA thread with a message pump** (or Global Interface
+//! Table marshalling) around the whole sequence — not just the right vtables. Calling raw slots
+//! from the wrong apartment is how the earlier attempt produced an access violation
+//! (0xC0000005), which is why this module deliberately stops at *reporting*.
+//!
+//! Sharing itself is not blocked by any of this: it runs through the WinRT tethering manager and is
+//! verified end to end (start, SSID applied, clients, stop).
 
 use windows::core::{GUID, HSTRING, PCWSTR};
 use windows::Win32::System::Com::{
