@@ -1,24 +1,29 @@
 //! HNetCfg — Internet Connection Sharing readiness probe.
 //!
-//! ## What is known (measured on Windows 10, elevated)
+//! ## What was measured (Windows 10, elevated)
 //!
-//! * `HNetCfg.HNetShare` is late-bound, so its properties (`SharingInstalled`) read fine by name.
-//! * `EnumEveryConnection` returns an automation **collection** (`VT_DISPATCH`), not an enumerator.
-//! * That collection exposes `_NewEnum` (DISPID -4) and `Count`.
-//! * `_NewEnum` returns a real **IEnumVARIANT** (`VT_UNKNOWN`); walking it yields one element per
-//!   connection, each a `VT_UNKNOWN` that does **not** support `IDispatch`.
-//! * Calling `INetConnection::GetProperties` (vtable slot 7, per `netcon.h`) on those elements
-//!   returns `RPC_E_WRONG_THREAD` (0x8001010E) on an STA thread and `E_NOINTERFACE` (0x80004002)
-//!   on an MTA thread.
+//! * `HNetCfg.HNetShare` is late-bound; `SharingInstalled` reads by name and is **`False`
+//!   unelevated**, `True` elevated. ICS is present — this is a permission boundary, not a
+//!   missing feature.
+//! * `EnumEveryConnection` returns an automation **collection** (`VT_DISPATCH`) with `_NewEnum`
+//!   (DISPID -4) and `Count`.
+//! * `_NewEnum` yields a real **IEnumVARIANT**; `Next()` returns elements that are `VT_UNKNOWN`
+//!   `INetConnection`s and do **not** support `IDispatch`.
+//! * `INetConnection::GetProperties` — vtable slot 7, confirmed against the SDK's `netcon.h` —
+//!   returns `RPC_E_WRONG_THREAD` on a shared STA thread and `E_NOINTERFACE` on an MTA thread.
+//! * Running the whole sequence on a **dedicated STA thread with a message pump** removed those
+//!   errors but still faulted (`0xC0000005`) inside the enumeration, i.e. the proxies are not
+//!   stable under this process's COM usage.
 //!
-//! That last result is the blocker: the connection objects are cross-apartment proxies, so a
-//! correct implementation needs a **dedicated STA thread with a message pump** (or Global Interface
-//! Table marshalling) around the whole sequence — not just the right vtables. Calling raw slots
-//! from the wrong apartment is how the earlier attempt produced an access violation
-//! (0xC0000005), which is why this module deliberately stops at *reporting*.
+//! ## Consequence
 //!
-//! Sharing itself is not blocked by any of this: it runs through the WinRT tethering manager and is
-//! verified end to end (start, SSID applied, clients, stop).
+//! Enabling a share is therefore **not implemented**. A wrong attempt here does not fail politely:
+//! it either faults or silently mis-shares a machine's networking. This module deliberately stops
+//! at reporting capability, and sharing runs through the WinRT tethering manager, which is verified
+//! end to end (start, SSID applied, clients counted, clean stop).
+//!
+//! Anyone revisiting this should start from an out-of-process helper in its own STA apartment
+//! rather than fighting apartments inside this process.
 
 use windows::core::{GUID, HSTRING, PCWSTR};
 use windows::Win32::System::Com::{

@@ -218,6 +218,17 @@ client. The app therefore reports:
 Per-client accounting would need a WFP callout or packet capture; inventing numbers is not an
 option.
 
+### 7.5 ICS status
+
+Enabling ICS through `HNetCfg` is **not implemented**, deliberately. The object graph was mapped
+(`EnumEveryConnection` → automation collection → `_NewEnum` → `IEnumVARIANT` → raw
+`INetConnection`), and `INetConnection::GetProperties` was called at the correct vtable slot, but
+the connection objects are cross-apartment proxies: `RPC_E_WRONG_THREAD` from a shared STA,
+`E_NOINTERFACE` from an MTA, and an access violation from a dedicated STA with a message pump.
+
+Sharing does not depend on it: the WinRT tethering manager is the sharing path and is verified.
+A future ICS implementation belongs in an out-of-process helper with its own apartment.
+
 ## 8. UI contract
 
 ```
