@@ -22,8 +22,10 @@
 //! at reporting capability, and sharing runs through the WinRT tethering manager, which is verified
 //! end to end (start, SSID applied, clients counted, clean stop).
 //!
-//! Anyone revisiting this should start from an out-of-process helper in its own STA apartment
-//! rather than fighting apartments inside this process.
+//! A separate process with its own apartment was also tried and faults the same way, so this is
+//! not an apartment problem: this COM surface is simply not usable from this codebase. Revisiting
+//! it means either a native C/C++ helper using the SDK headers directly, or a different sharing
+//! API entirely.
 
 use windows::core::{GUID, HSTRING, PCWSTR};
 use windows::Win32::System::Com::{
