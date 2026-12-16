@@ -26,6 +26,18 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    if args.iter().any(|arg| arg == "--ics-connections") {
+        // Deliberately reported rather than attempted: EnumEveryConnection yields an
+        // IEnumNetConnection, and walking it needs typed vtables (see core/ics.rs).
+        let caps = crate::core::ics::capabilities();
+        println!(
+            "available={} sharing_installed={} ({})",
+            caps.available, caps.sharing_installed, caps.detail
+        );
+        println!("connection enumeration is not implemented (needs typed INetSharingManager)");
+        return Ok(());
+    }
+
     if args.iter().any(|arg| arg == "--fw-apply") {
         let blocked = vec![crate::core::access::Blocked {
             ip: "192.168.137.77".into(),
